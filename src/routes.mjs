@@ -14,13 +14,17 @@ import {
 import {
   APP_SECURITY_HEADERS,
   HttpError,
+  SANDBOX_FILE_HEADERS,
   assertAllowedRemoteContainer,
   assertWritableRemoteTarget,
   hasControlChars,
   normalizeRemotePath,
   resolveRemoteUploadTarget,
+  validateDeviceSerial,
+  validateHostPort,
   validateLocalOpenFolder,
   validateLocalPullDest,
+  validatePairingCode,
 } from './security.mjs';
 import {
   attachCachedFolderSizes,
@@ -37,13 +41,18 @@ import {
 } from './db.mjs';
 import {
   execAdb,
-  parseDevices,
+  getActiveDeviceSerial,
+  getDeviceWifiIp,
+  parseAllDevices,
   parseDf,
   parseLsOutput,
+  resolveActiveDevice,
+  setActiveDeviceSerial,
   shQuote,
   streamRemoteFile,
 } from './adb.mjs';
-import { streamCachedWebp, thumbPool } from './thumbs.mjs';
+import { checkAdbStatus, installPlatformTools } from './adb-installer.mjs';
+import { getThumbEngineName, streamCachedWebp, thumbPool } from './thumbs.mjs';
 import {
   createPullJob,
   createUploadJob,
@@ -129,18 +138,46 @@ function streamRequestToStagingFile(req, stagingPath, maxBytes, onProgressBytes)
   });
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function handleApiRoute(req, res, url) {
   const pathname = url.pathname;
 
   if (req.method === 'GET' && pathname === '/api/status') {
-    const { stdout: devOut } = await execAdb(['devices', '-l']);
-    const device = parseDevices(devOut);
+    const adb = await checkAdbStatus();
+    if (!adb.available) {
+      sendJson(res, 200, {
+        connected: false,
+        device: null,
+        devices: [],
+        activeSerial: null,
+        adb,
+        thumbEngine: getThumbEngineName(),
+        storage: null,
+        defaultDest: DEFAULT_DEST,
+      });
+      return true;
+    }
+
+    let devices = [];
+    try {
+      const { stdout: devOut } = await execAdb(['devices', '-l']);
+      devices = parseAllDevices(devOut);
+    } catch {
+      devices = [];
+    }
+
+    const device = resolveActiveDevice(devices);
     const connected = Boolean(device && device.state === 'device');
     let storage = null;
 
     if (connected) {
       try {
-        const { stdout: dfOut } = await execAdb(['shell', 'df', '-h', '/sdcard']);
+        const { stdout: dfOut } = await execAdb(['shell', 'df', '-h', '/sdcard'], {
+          deviceSpecific: true,
+        });
         storage = parseDf(dfOut);
       } catch {
         storage = null;
@@ -150,9 +187,118 @@ export async function handleApiRoute(req, res, url) {
     sendJson(res, 200, {
       connected,
       device,
+      devices,
+      activeSerial: device?.serial || null,
+      adb,
+      thumbEngine: getThumbEngineName(),
       storage,
       defaultDest: DEFAULT_DEST,
     });
+    return true;
+  }
+
+  // Connection Wizard / ADB management endpoints
+  if (req.method === 'POST' && pathname === '/api/adb/install') {
+    const adb = await installPlatformTools();
+    sendJson(res, 200, { ok: adb.available, adb });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/adb/restart') {
+    await execAdb(['kill-server']).catch(() => {});
+    await execAdb(['start-server'], { timeout: 15_000 });
+    invalidateDirCache();
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/adb/reconnect') {
+    await execAdb(['reconnect', 'offline']).catch(() => {});
+    await execAdb(['reconnect']).catch(() => {});
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/adb/select-device') {
+    const body = await readJsonBody(req);
+    const serial = validateDeviceSerial(body.serial);
+    setActiveDeviceSerial(serial);
+    invalidateDirCache();
+    sendJson(res, 200, { ok: true, activeSerial: serial });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/adb/pair') {
+    const body = await readJsonBody(req);
+    const hostPort = validateHostPort(body.hostPort);
+    const code = validatePairingCode(body.code);
+    const { stdout, stderr } = await execAdb(['pair', hostPort, code], { timeout: 20_000 });
+    const output = `${stdout || ''}\n${stderr || ''}`.trim();
+    if (/failed|error/i.test(output)) {
+      throw new HttpError(400, output || 'Wireless pairing failed');
+    }
+    sendJson(res, 200, { ok: true, output: output || `Paired with ${hostPort}` });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/adb/connect') {
+    const body = await readJsonBody(req);
+    const hostPort = validateHostPort(body.hostPort);
+    const { stdout, stderr } = await execAdb(['connect', hostPort], { timeout: 15_000 });
+    const output = `${stdout || ''}\n${stderr || ''}`.trim();
+    if (/failed|unable|cannot/i.test(output)) {
+      throw new HttpError(400, output || 'Wireless connection failed');
+    }
+    invalidateDirCache();
+    sendJson(res, 200, { ok: true, output: output || `Connected to ${hostPort}` });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/adb/disconnect') {
+    const body = await readJsonBody(req);
+    const hostPort = validateHostPort(body.hostPort);
+    const { stdout, stderr } = await execAdb(['disconnect', hostPort], { timeout: 10_000 });
+    if (getActiveDeviceSerial() === hostPort) {
+      setActiveDeviceSerial(null);
+    }
+    invalidateDirCache();
+    const output = `${stdout || ''}\n${stderr || ''}`.trim();
+    sendJson(res, 200, { ok: true, output: output || `Disconnected ${hostPort}` });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/adb/enable-wifi') {
+    const body = await readJsonBody(req);
+    let serial = null;
+    if (body.serial) {
+      serial = validateDeviceSerial(body.serial);
+    } else {
+      const { stdout: devOut } = await execAdb(['devices', '-l']);
+      const devices = parseAllDevices(devOut);
+      const usbDev = devices.find((d) => d.state === 'device' && d.transport === 'usb');
+      if (!usbDev) {
+        throw new HttpError(400, 'No authorized USB device found to switch to Wi-Fi');
+      }
+      serial = usbDev.serial;
+    }
+
+    const ip = await getDeviceWifiIp(serial);
+    if (!ip) {
+      throw new HttpError(400, 'Could not detect phone Wi-Fi IP. Make sure Wi-Fi is enabled.');
+    }
+
+    await execAdb(['-s', serial, 'tcpip', '5555'], { timeout: 15_000 });
+    await sleep(1500);
+
+    const hostPort = `${ip}:5555`;
+    const { stdout, stderr } = await execAdb(['connect', hostPort], { timeout: 15_000 });
+    const output = `${stdout || ''}\n${stderr || ''}`.trim();
+    if (/failed|unable|cannot/i.test(output)) {
+      throw new HttpError(400, output || `Could not connect to ${hostPort}`);
+    }
+    setActiveDeviceSerial(hostPort);
+    invalidateDirCache();
+    sendJson(res, 200, { ok: true, ip, hostPort, output: output || `Connected to ${hostPort}` });
     return true;
   }
 
@@ -176,7 +322,7 @@ export async function handleApiRoute(req, res, url) {
 
     const lsTarget = dirPath === '/' ? '/' : `${dirPath}/`;
     const cmd = `ls -la --full-time -- ${shQuote(lsTarget)}`;
-    const { stdout } = await execAdb(['shell', cmd]);
+    const { stdout } = await execAdb(['shell', cmd], { deviceSpecific: true });
     const entries = parseLsOutput(stdout, dirPath, showHidden);
     dirCache.set(cacheKey, { ts: Date.now(), entries });
     sendJson(res, 200, {
@@ -201,7 +347,7 @@ export async function handleApiRoute(req, res, url) {
 
     const lsTarget = dirPath === '/' ? '/' : `${dirPath}/`;
     const cmd = `for d in ${shQuote(lsTarget)}*/; do [ -d "$d" ] || continue; c=$(ls -1A -- "$d" 2>/dev/null | wc -l); printf '%s\\t%s\\n' "$c" "$d"; done; true`;
-    const { stdout } = await execAdb(['shell', cmd], { timeout: 60_000 });
+    const { stdout } = await execAdb(['shell', cmd], { timeout: 60_000, deviceSpecific: true });
     const counts = {};
     for (const rawLine of stdout.split(/\r?\n/)) {
       const line = rawLine.trim();
@@ -238,7 +384,7 @@ export async function handleApiRoute(req, res, url) {
 
     const { stdout } = await execAdb(
       ['shell', `du -sk -- ${shQuote(targetPath)} 2>/dev/null; true`],
-      { timeout: 120_000 }
+      { timeout: 120_000, deviceSpecific: true }
     );
     const firstLine = stdout.trim().split(/\r?\n/)[0] || '';
     const kb = Number(firstLine.split(/\s+/)[0]);
@@ -259,7 +405,7 @@ export async function handleApiRoute(req, res, url) {
     const dirPath = normalizeRemotePath(body.path || '/sdcard');
     const lsTarget = dirPath === '/' ? '/' : `${dirPath}/`;
     const cmd = `find ${shQuote(lsTarget)} -mindepth 1 -maxdepth 1 -type d -exec du -sk -- {} + 2>/dev/null; true`;
-    const { stdout } = await execAdb(['shell', cmd], { timeout: 180_000 });
+    const { stdout } = await execAdb(['shell', cmd], { timeout: 180_000, deviceSpecific: true });
 
     const now = Date.now();
     const sizes = {};
@@ -308,6 +454,7 @@ export async function handleApiRoute(req, res, url) {
     const { stdout } = await execAdb(['shell', cmd], {
       timeout: 180_000,
       maxBuffer: 32 * 1024 * 1024,
+      deviceSpecific: true,
     });
 
     const files = [];
@@ -400,6 +547,17 @@ export async function handleApiRoute(req, res, url) {
 
     try {
       const result = await thumbPool.request(hash, remotePath, outPath, 360);
+      if (result.buffer) {
+        res.writeHead(200, {
+          ...SANDBOX_FILE_HEADERS,
+          'Content-Type': result.contentType || 'image/jpeg',
+          'Cache-Control': 'private, max-age=3600',
+          'X-Thumb-Source': result.source,
+        });
+        res.end(result.buffer);
+        return true;
+      }
+
       stmtUpsertThumb.run(
         hash,
         remotePath,
@@ -428,7 +586,7 @@ export async function handleApiRoute(req, res, url) {
     const normFull = normalizeRemotePath(fullPath);
     assertWritableRemoteTarget(normFull, 'create');
 
-    await execAdb(['shell', `mkdir -p -- ${shQuote(normFull)}`]);
+    await execAdb(['shell', `mkdir -p -- ${shQuote(normFull)}`], { deviceSpecific: true });
     invalidateDirCache(parent);
     invalidateFolderSizeTree(parent);
     sendJson(res, 200, { ok: true, path: normFull });
@@ -476,10 +634,13 @@ export async function handleApiRoute(req, res, url) {
     }
 
     const quotedSources = toMove.map(shQuote).join(' ');
-    await execAdb([
-      'shell',
-      `mkdir -p -- ${shQuote(destDir)} && mv -n -t ${shQuote(destDir)} -- ${quotedSources}`,
-    ]);
+    await execAdb(
+      [
+        'shell',
+        `mkdir -p -- ${shQuote(destDir)} && mv -n -t ${shQuote(destDir)} -- ${quotedSources}`,
+      ],
+      { deviceSpecific: true }
+    );
     for (const p of parentsToInvalidate) {
       invalidateDirCache(p);
       invalidateFolderSizeTree(p);
@@ -512,7 +673,7 @@ export async function handleApiRoute(req, res, url) {
     }
 
     const quoted = normalized.map(shQuote).join(' ');
-    await execAdb(['shell', `rm -rf -- ${quoted}`], { timeout: 120_000 });
+    await execAdb(['shell', `rm -rf -- ${quoted}`], { timeout: 120_000, deviceSpecific: true });
 
     for (const p of parentsToInvalidate) {
       invalidateDirCache(p);
@@ -598,12 +759,14 @@ export async function handleApiRoute(req, res, url) {
         }
       );
 
-      // Ensure remote target is not an existing directory and create parent subfolders
       try {
-        await execAdb([
-          'shell',
-          `if [ -d ${shQuote(remoteFilePath)} ]; then exit 21; fi; mkdir -p -- ${shQuote(remoteParentDir)}`,
-        ]);
+        await execAdb(
+          [
+            'shell',
+            `if [ -d ${shQuote(remoteFilePath)} ]; then exit 21; fi; mkdir -p -- ${shQuote(remoteParentDir)}`,
+          ],
+          { deviceSpecific: true }
+        );
       } catch (err) {
         if (err && err.code === 21) {
           throw new HttpError(

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { ADB } from './config.mjs';
+import { getAdbPath } from './config.mjs';
+import { getDeviceSelectArgs } from './adb.mjs';
 
 export const jobs = [];
 let nextJobId = 1;
@@ -53,7 +54,8 @@ export function finalizeUploadJob(job, errorMessage = null) {
 
 export function runAdbPushFile(localFilePath, remoteFilePath, onProgressLine) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(ADB, ['push', localFilePath, remoteFilePath], {
+    const args = [...getDeviceSelectArgs(), 'push', localFilePath, remoteFilePath];
+    const proc = spawn(getAdbPath(), args, {
       windowsHide: true,
     });
 
@@ -85,6 +87,7 @@ export function runAdbPushFile(localFilePath, remoteFilePath, onProgressLine) {
 }
 
 export function createPullJob(paths, destDir) {
+  const targetSerialArgs = getDeviceSelectArgs();
   const job = recordJob({
     id: String(nextJobId++),
     kind: 'pull',
@@ -99,11 +102,11 @@ export function createPullJob(paths, destDir) {
     finishedAt: null,
     error: null,
   });
-  runPullJob(job);
+  runPullJob(job, targetSerialArgs);
   return job;
 }
 
-function runPullJob(job) {
+function runPullJob(job, deviceArgs) {
   (async () => {
     try {
       for (const remotePath of job.paths) {
@@ -111,7 +114,7 @@ function runPullJob(job) {
         job.lastLine = `Preparing: ${remotePath}`;
 
         await new Promise((resolve, reject) => {
-          const proc = spawn(ADB, ['pull', '-a', remotePath, job.destDir], {
+          const proc = spawn(getAdbPath(), [...deviceArgs, 'pull', '-a', remotePath, job.destDir], {
             windowsHide: true,
           });
 

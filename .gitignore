@@ -1,6 +1,8 @@
 node_modules/
 .thumb-cache/
 .upload-staging/
+vendor/platform-tools-darwin/
+vendor/platform-tools-linux/
 downloads/
 adb-explorer.db
 adb-explorer.db-shm

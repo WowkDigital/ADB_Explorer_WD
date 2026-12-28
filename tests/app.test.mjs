@@ -157,10 +157,11 @@ test('GET / and modular frontend assets serve English UI, Lucide icons, security
   });
   assert.equal(traversal.status, 404);
 
-  // Verify zero emojis and zero Polish UI terms across all public/ and src/ files
+  // Verify zero emojis and zero Polish UI terms across all public/, src/, and scripts/ files
   const allCodeFiles = [
     path.join(ROOT_DIR, 'server.mjs'),
     ...collectFiles(path.join(ROOT_DIR, 'src')),
+    ...collectFiles(path.join(ROOT_DIR, 'scripts')),
     ...collectFiles(path.join(ROOT_DIR, 'public')),
   ];
   const polishTerms = [
@@ -293,14 +294,50 @@ test('Security: sandboxed headers on /api/preview (SVG XSS mitigation, XML plain
   }
 });
 
-test('GET /api/status reports connected Android device and storage', async () => {
+test('GET /api/status reports connected Android device, bundled ADB, devices list, and sharp thumbEngine', async () => {
   const res = await fetch(`${BASE}/api/status`);
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.connected, true);
   assert.ok(data.device && data.device.serial);
+  assert.ok(Array.isArray(data.devices) && data.devices.length >= 1);
+  assert.ok(data.adb && data.adb.available === true);
+  assert.equal(data.adb.source, 'bundled');
+  assert.equal(data.thumbEngine, 'sharp');
   assert.ok(data.storage && data.storage.size);
   assert.ok(typeof data.defaultDest === 'string' && data.defaultDest.length > 0);
+});
+
+test('Security: ADB Connection Wizard endpoints validate inputs and enforce CSRF', async () => {
+  // Missing CSRF must fail with 403
+  for (const ep of ['/api/adb/pair', '/api/adb/connect', '/api/adb/disconnect', '/api/adb/select-device']) {
+    const res = await fetch(`${BASE}${ep}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 403, `Expected 403 without CSRF on ${ep}`);
+  }
+
+  // Malformed hostPort / pairing code / serial must fail with 400
+  for (const badAddr of ['not-an-ip', '999.1.1.1:5555', '192.168.1.1:99999', '-flag:5555', '192.168.1.1;ls:5555']) {
+    const c = await postJson('/api/adb/connect', { hostPort: badAddr });
+    assert.equal(c.status, 400, `Expected 400 for bad connect hostPort: ${badAddr}`);
+    const d = await postJson('/api/adb/disconnect', { hostPort: badAddr });
+    assert.equal(d.status, 400, `Expected 400 for bad disconnect hostPort: ${badAddr}`);
+    const p = await postJson('/api/adb/pair', { hostPort: badAddr, code: '123456' });
+    assert.equal(p.status, 400, `Expected 400 for bad pair hostPort: ${badAddr}`);
+  }
+
+  for (const badCode of ['12345', '1234567', 'abcdef', '']) {
+    const p = await postJson('/api/adb/pair', { hostPort: '192.168.1.50:37099', code: badCode });
+    assert.equal(p.status, 400, `Expected 400 for bad pairing code: ${badCode}`);
+  }
+
+  for (const badSerial of ['', '-s', 'bad serial', 'a;whoami']) {
+    const s = await postJson('/api/adb/select-device', { serial: badSerial });
+    assert.equal(s.status, 400, `Expected 400 for bad serial: ${badSerial}`);
+  }
 });
 
 test('GET /api/list caches /sdcard directory and respects nocache=1', async () => {
@@ -383,17 +420,18 @@ test('POST /api/sizes-all and GET /api/size persist folder sizes in SQLite', asy
   assert.ok(one.size);
 });
 
-test('GET /api/thumb serves WebP thumbnail with sandboxed headers and hits SQLite cache on repeat request', async () => {
+test('GET /api/thumb serves WebP thumbnail via sharp with sandboxed headers and hits SQLite cache on repeat request', async () => {
   const sample = await adbShell(
     "find /sdcard/DCIM/Camera -maxdepth 1 -type f -iname '*.jpg' 2>/dev/null | head -n 1"
   );
   assert.ok(sample, 'Expected at least one JPEG in /sdcard/DCIM/Camera');
-  const q = new URLSearchParams({ path: sample, size: '999', mtime: 'testsuite' });
+  const q = new URLSearchParams({ path: sample, size: '999', mtime: `sharp-${Date.now()}` });
 
   const r1 = await fetch(`${BASE}/api/thumb?${q}`);
   assert.equal(r1.status, 200);
   assert.equal(r1.headers.get('content-type'), 'image/webp');
   assert.equal(r1.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(r1.headers.get('x-thumb-source') || '', /^sharp-/);
   const b1 = await r1.arrayBuffer();
   assert.ok(b1.byteLength > 200);
 

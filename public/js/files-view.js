@@ -9,6 +9,7 @@ import { $, RENDER_BATCH, STORAGE_KEYS, state } from './state.js';
 import { apiGet, apiPost, escapeHtml, formatBytes, thumbUrl } from './api.js';
 import { setMobileSidebarOpen, showToast } from './ui.js';
 import { startPull } from './jobs-drawer.js';
+import { openSetupWizard, updateSetupWizardFromStatus } from './setup-wizard.js';
 import {
   attachDragSource,
   attachDropTarget,
@@ -50,18 +51,25 @@ export async function fetchStatus() {
   const pill = $('statusPill');
   try {
     const data = await apiGet('/api/status');
+    const wasConnected = state.lastConnected;
+    state.latestStatus = data;
+    state.lastConnected = Boolean(data.connected);
+
     if (data.defaultDest && !state.defaultDest) {
       state.defaultDest = data.defaultDest;
       if (!$('destDirInput').value) $('destDirInput').value = data.defaultDest;
     }
     if (data.connected && data.device) {
-      pill.className = 'pill ok';
+      pill.className = 'pill ok clickable';
       pill.innerHTML = `<span class="dot"></span><span>${escapeHtml(data.device.model)} (${escapeHtml(data.device.serial)})</span>`;
     } else if (data.device) {
-      pill.className = 'pill warn';
+      pill.className = 'pill warn clickable';
       pill.innerHTML = `<span class="dot"></span><span>${escapeHtml(data.device.serial)}: ${escapeHtml(data.device.state)}</span>`;
+    } else if (data.adb && !data.adb.available) {
+      pill.className = 'pill err clickable';
+      pill.innerHTML = `<span class="dot"></span><span>ADB not installed</span>`;
     } else {
-      pill.className = 'pill err';
+      pill.className = 'pill err clickable';
       pill.innerHTML = `<span class="dot"></span><span>No ADB device</span>`;
     }
     if (data.storage) {
@@ -72,8 +80,20 @@ export async function fetchStatus() {
     } else {
       $('storageBox').style.display = 'none';
     }
+
+    updateSetupWizardFromStatus(data);
+
+    if (!state.hasCheckedInitialDevice) {
+      state.hasCheckedInitialDevice = true;
+      if (!data.connected) {
+        openSetupWizard('usb');
+      }
+    } else if (!wasConnected && data.connected) {
+      loadSidebarBookmarks(true);
+      loadDir(state.currentPath || '/sdcard', true);
+    }
   } catch {
-    pill.className = 'pill err';
+    pill.className = 'pill err clickable';
     pill.innerHTML = `<span class="dot"></span><span>Connection error</span>`;
   }
 }
@@ -256,6 +276,33 @@ export async function loadDir(targetPath, nocache = false) {
       runAutoSizesIfNeeded(data.path);
     }
   } catch (e) {
+    if (!state.lastConnected) {
+      const box = document.createElement('div');
+      box.className = 'empty-setup-cta';
+      const title = document.createElement('div');
+      title.innerHTML = `${icon('plug', 26)}`;
+      const msg = document.createElement('div');
+      msg.textContent = 'Connect an Android device via USB or Wi-Fi to browse your files.';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'primary sm';
+      btn.innerHTML = `${icon('plug', 14)}<span>Open Connection Setup</span>`;
+      btn.onclick = () => openSetupWizard('usb');
+      box.append(title, msg, btn);
+
+      if (state.viewMode === 'list') {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.appendChild(box);
+        tr.appendChild(td);
+        $('fileTbody').replaceChildren(tr);
+      } else {
+        $('galleryView').replaceChildren(box);
+      }
+      return;
+    }
+
     if (state.viewMode === 'list') {
       $('fileTbody').innerHTML = `<tr><td colspan="7" class="error-box">${escapeHtml(e.message)}</td></tr>`;
     } else {

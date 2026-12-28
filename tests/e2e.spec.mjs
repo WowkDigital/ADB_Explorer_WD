@@ -184,4 +184,34 @@ test.describe('ADB Explorer E2E', () => {
     await page.locator('#confirmOkBtn').click();
     await expect(uploadedRow).toHaveCount(0, { timeout: 10_000 });
   });
+
+  test('opens ADB Connection Setup Wizard, verifies USB checklist and Wireless tab cleanly', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console: ${msg.text()}`);
+    });
+
+    await page.goto('/');
+    await expect(page.locator('#statusPill.pill.ok')).toBeVisible({ timeout: 10_000 });
+
+    await page.locator('#setupBtn').click();
+    await expect(page.locator('#setupModal')).toHaveClass(/open/);
+    await expect(page.locator('#setupStatusBanner')).toHaveClass(/ok/);
+    await expect(page.locator('#stepAdb')).toHaveClass(/done/);
+    await expect(page.locator('#stepDevOpts')).toHaveClass(/done/);
+    await expect(page.locator('#stepCable')).toHaveClass(/done/);
+    await expect(page.locator('#stepAuth')).toHaveClass(/done/);
+    await expect(page.locator('#setupDoneBtn')).toHaveText('Start browsing');
+
+    await page.locator('#setupTabWifiBtn').click();
+    await expect(page.locator('#setupPaneWifi')).toHaveClass(/active/);
+    await expect(page.locator('#wifiPairAddr')).toBeVisible();
+    await expect(page.locator('#wifiConnAddr')).toBeVisible();
+    await expect(page.locator('#enableWifiBtn')).toBeVisible();
+
+    await page.locator('#setupCloseBtn').click();
+    await expect(page.locator('#setupModal')).not.toHaveClass(/open/);
+    expect(errors).toEqual([]);
+  });
 });

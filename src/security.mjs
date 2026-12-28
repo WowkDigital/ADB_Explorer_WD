@@ -95,6 +95,44 @@ export function hasControlChars(value) {
   return /[\x00-\x1f\x7f]/.test(String(value));
 }
 
+export function validateHostPort(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value || hasControlChars(value)) {
+    throw new HttpError(400, 'Address must be in IPv4:port format (e.g. 192.168.1.50:5555)');
+  }
+  const match = value.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})$/);
+  if (!match) {
+    throw new HttpError(400, 'Address must be in IPv4:port format (e.g. 192.168.1.50:5555)');
+  }
+  for (let i = 1; i <= 4; i += 1) {
+    const octet = Number(match[i]);
+    if (!Number.isInteger(octet) || octet < 0 || octet > 255) {
+      throw new HttpError(400, 'Invalid IPv4 address octet');
+    }
+  }
+  const port = Number(match[5]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new HttpError(400, 'Port must be between 1 and 65535');
+  }
+  return `${Number(match[1])}.${Number(match[2])}.${Number(match[3])}.${Number(match[4])}:${port}`;
+}
+
+export function validatePairingCode(raw) {
+  const code = String(raw ?? '').trim();
+  if (!/^\d{6}$/.test(code)) {
+    throw new HttpError(400, 'Pairing code must be exactly 6 digits');
+  }
+  return code;
+}
+
+export function validateDeviceSerial(raw) {
+  const serial = String(raw ?? '').trim();
+  if (!serial || serial.startsWith('-') || !/^[A-Za-z0-9._:-]{1,128}$/.test(serial)) {
+    throw new HttpError(400, 'Invalid device serial');
+  }
+  return serial;
+}
+
 export function normalizeRemotePath(input) {
   const raw = String(input ?? '/sdcard');
   if (hasControlChars(raw)) {

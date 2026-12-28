@@ -3,13 +3,21 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
+    "setup": "node scripts/setup.mjs",
     "start": "node server.mjs",
+    "start:open": "node server.mjs --open",
     "test": "node --test tests/app.test.mjs",
     "test:e2e": "playwright test",
     "test:all": "node --test tests/app.test.mjs && playwright test"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1"
+  },
+  "dependencies": {
+    "sharp": "^0.35.6"
   }
 }

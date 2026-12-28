@@ -1,15 +1,17 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import {
-  ADB,
   DB_PATH,
   DEFAULT_DEST,
   HOST,
   PORT,
   PUBLIC_INDEX,
   THUMB_CACHE_DIR,
-  THUMB_WORKERS,
+  THUMB_CONCURRENCY,
+  getAdbPath,
+  getAdbSource,
 } from './src/config.mjs';
 import {
   APP_SECURITY_HEADERS,
@@ -19,6 +21,7 @@ import {
   verifyRequestSecurity,
 } from './src/security.mjs';
 import { handleApiRoute, sendJson } from './src/routes.mjs';
+import { getThumbEngineName } from './src/thumbs.mjs';
 
 const STATIC_MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -30,6 +33,27 @@ const STATIC_MIME = {
   '.png': 'image/png',
   '.webp': 'image/webp',
 };
+
+function openBrowser(targetUrl) {
+  try {
+    let proc;
+    if (process.platform === 'win32') {
+      proc = spawn('cmd.exe', ['/c', 'start', '', targetUrl], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } else if (process.platform === 'darwin') {
+      proc = spawn('open', [targetUrl], { detached: true, stdio: 'ignore' });
+    } else {
+      proc = spawn('xdg-open', [targetUrl], { detached: true, stdio: 'ignore' });
+    }
+    proc.on('error', () => {});
+    proc.unref();
+  } catch {
+    // ignore browser launch errors
+  }
+}
 
 function serveIndexHtml(res) {
   const rawHtml = fs.readFileSync(PUBLIC_INDEX, 'utf8');
@@ -99,10 +123,16 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+const shouldOpen = process.argv.includes('--open');
+
 server.listen(PORT, HOST, () => {
-  console.log(`ADB Explorer listening on http://${HOST}:${PORT}`);
-  console.log(`Using ADB: ${ADB}`);
+  const appUrl = `http://${HOST}:${PORT}`;
+  console.log(`ADB Explorer listening on ${appUrl}`);
+  console.log(`Using ADB (${getAdbSource()}): ${getAdbPath()}`);
   console.log(`Default destination: ${DEFAULT_DEST}`);
   console.log(`SQLite cache: ${DB_PATH}`);
-  console.log(`Thumbnail cache: ${THUMB_CACHE_DIR} (${THUMB_WORKERS} persistent workers)`);
+  console.log(`Thumbnail engine: ${getThumbEngineName()} (cache: ${THUMB_CACHE_DIR}, concurrency: ${THUMB_CONCURRENCY})`);
+  if (shouldOpen) {
+    openBrowser(appUrl);
+  }
 });

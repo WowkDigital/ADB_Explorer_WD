@@ -21,6 +21,12 @@ import {
   stepPreview,
 } from './modals.js';
 import {
+  closeSetupWizard,
+  initSetupWizardEvents,
+  openSetupWizard,
+  registerDeviceConnectedHandler,
+} from './setup-wizard.js';
+import {
   closeSizesMenu,
   fetchStatus,
   initFilesViewEvents,
@@ -40,6 +46,7 @@ function hydrateStaticIcons() {
   $('brandBox').innerHTML = `${icon('smartphone', 18)}<span>ADB Explorer</span>`;
   $('tabFilesBtn').innerHTML = `${icon('folder', 14)}<span>Files</span>`;
   $('tabLargeFilesBtn').innerHTML = `${icon('database', 14)}<span>Large files</span>`;
+  $('setupBtn').innerHTML = `${icon('plug', 14)}<span>Connect</span>`;
   $('refreshBtn').innerHTML = `${icon('refresh-cw', 14)}<span>Refresh</span>`;
   $('openDestBtn').innerHTML = `${icon('folder-open', 14)}<span class="bm-label">Open folder</span>`;
   $('upBtn').innerHTML = `${icon('arrow-up', 14)}<span>Up</span>`;
@@ -101,11 +108,16 @@ initSidebarAndConfirmControls();
 initColumnResizers();
 initModalEvents();
 initUploadEvents();
+initSetupWizardEvents();
 initFilesViewEvents();
 initLargeFilesEvents();
 
 registerTabSwitchCallback(switchMainTab);
 registerLargeFilesTabSwitch(switchMainTab);
+registerDeviceConnectedHandler(async () => {
+  await loadSidebarBookmarks(true);
+  await loadDir(state.currentPath || '/sdcard', true);
+});
 registerOpenRemoteFolderHandler((remoteDir) => {
   switchMainTab('files');
   loadDir(remoteDir || '/sdcard', true);
@@ -123,6 +135,14 @@ registerUploadCompleteHandler(refreshAfterFsChange);
 
 $('tabFilesBtn').onclick = () => switchMainTab('files');
 $('tabLargeFilesBtn').onclick = () => switchMainTab('large-files');
+$('setupBtn').onclick = () => openSetupWizard('usb');
+$('statusPill').onclick = () => openSetupWizard('usb');
+$('statusPill').onkeydown = (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    openSetupWizard('usb');
+  }
+};
 
 $('refreshBtn').onclick = () => {
   fetchStatus();
@@ -142,6 +162,7 @@ window.addEventListener('keydown', (e) => {
     if ($('sizesMenu').classList.contains('open')) return closeSizesMenu();
     if ($('sidebar').classList.contains('mobile-open')) return setMobileSidebarOpen(false);
     if ($('confirmModal').classList.contains('open')) return closeConfirm(false);
+    if ($('setupModal').classList.contains('open')) return closeSetupWizard();
     if ($('mkdirModal').classList.contains('open')) return closeMkdirModal();
     if ($('moveModal').classList.contains('open')) return closeMoveModal();
     if (state.previewPath) return closePreview();

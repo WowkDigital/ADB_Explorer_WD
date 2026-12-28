@@ -16,11 +16,12 @@
       <button id="tabFilesBtn" class="active" role="tab" aria-selected="true"></button>
       <button id="tabLargeFilesBtn" role="tab" aria-selected="false"></button>
     </div>
-    <div id="statusPill" class="pill warn"><span class="dot"></span><span>Checking...</span></div>
+    <div id="statusPill" class="pill warn clickable" role="button" tabindex="0" title="Click to open ADB Connection Wizard"><span class="dot"></span><span>Checking...</span></div>
     <div id="storageBox" class="storage-box" style="display:none;">
       <span id="storageText"></span>
       <div class="bar"><span id="storageBar" style="width:0%"></span></div>
     </div>
+    <button id="setupBtn" class="sm" title="ADB Connection Setup Wizard"></button>
     <button id="refreshBtn" title="Refresh device status and current folder"></button>
   </header>
 
@@ -280,6 +281,134 @@
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
           <button id="confirmCancelBtn" class="sm">Cancel</button>
           <button id="confirmOkBtn" class="primary sm">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADB Connection Setup Wizard Modal -->
+  <div id="setupModal" class="modal-backdrop">
+    <div class="modal setup-modal">
+      <div class="modal-head">
+        <div id="setupModalTitle" class="modal-title sans">ADB Connection Setup</div>
+        <button id="setupCloseBtn" class="sm icon-only" title="Close"></button>
+      </div>
+      <div class="setup-body">
+        <div id="setupStatusBanner" class="setup-banner warn">
+          <div class="setup-banner-main">
+            <span id="setupBannerIcon"></span>
+            <div>
+              <div id="setupBannerTitle" class="setup-banner-title">Checking ADB connection...</div>
+              <div id="setupBannerSub" class="setup-banner-sub">Looking for connected Android devices.</div>
+            </div>
+          </div>
+          <div id="setupBannerActions"></div>
+        </div>
+
+        <div id="setupDevicesBox" class="setup-devices" style="display:none;">
+          <div class="setup-section-label">Detected devices</div>
+          <div id="setupDevicesList" class="setup-devices-list"></div>
+        </div>
+
+        <div class="segmented setup-tabs" role="tablist" aria-label="Connection method">
+          <button id="setupTabUsbBtn" type="button" class="active" role="tab" aria-selected="true"></button>
+          <button id="setupTabWifiBtn" type="button" role="tab" aria-selected="false"></button>
+        </div>
+
+        <div id="setupPaneUsb" class="setup-pane active">
+          <div class="setup-steps">
+            <div id="stepAdb" class="setup-step">
+              <div class="setup-step-num" id="stepAdbIcon">1</div>
+              <div class="setup-step-content">
+                <div class="setup-step-title">ADB Engine Ready</div>
+                <div id="stepAdbDesc" class="setup-step-desc">Checking bundled Android Platform-Tools...</div>
+                <div id="stepAdbActions" class="setup-step-actions" style="display:none;">
+                  <button id="setupInstallAdbBtn" type="button" class="primary sm"></button>
+                </div>
+              </div>
+            </div>
+
+            <div id="stepDevOpts" class="setup-step">
+              <div class="setup-step-num" id="stepDevOptsIcon">2</div>
+              <div class="setup-step-content">
+                <div class="setup-step-title">Enable Developer Options &amp; USB Debugging</div>
+                <div class="setup-step-desc">
+                  On your phone, open <strong>Settings &rarr; About phone</strong> and tap <strong>Build number</strong> 7 times. Then open <strong>Developer options</strong> and turn on <strong>USB debugging</strong>.
+                </div>
+                <details class="brand-tips">
+                  <summary>Brand-specific tips (Samsung, Xiaomi, Pixel)</summary>
+                  <ul>
+                    <li><strong>Xiaomi / HyperOS / MIUI:</strong> Settings &rarr; About phone &rarr; tap <strong>OS version</strong> (or MIUI version) 7 times. Then Additional settings &rarr; Developer options &rarr; enable <strong>USB debugging</strong>.</li>
+                    <li><strong>Samsung One UI:</strong> Settings &rarr; About phone &rarr; Software information &rarr; tap <strong>Build number</strong> 7 times.</li>
+                    <li><strong>Google Pixel / Stock Android:</strong> Settings &rarr; About phone &rarr; tap <strong>Build number</strong> 7 times. Then System &rarr; Developer options.</li>
+                  </ul>
+                </details>
+              </div>
+            </div>
+
+            <div id="stepCable" class="setup-step">
+              <div class="setup-step-num" id="stepCableIcon">3</div>
+              <div class="setup-step-content">
+                <div class="setup-step-title">Connect Phone with a Data USB Cable</div>
+                <div class="setup-step-desc">
+                  Plug your phone into this computer. If it is not detected, try a different cable (some cables are charge-only) and choose <strong>File Transfer (MTP)</strong> in the USB notification.
+                </div>
+              </div>
+            </div>
+
+            <div id="stepAuth" class="setup-step">
+              <div class="setup-step-num" id="stepAuthIcon">4</div>
+              <div class="setup-step-content">
+                <div class="setup-step-title">Approve "Allow USB debugging?" on Phone</div>
+                <div id="stepAuthDesc" class="setup-step-desc">
+                  Unlock your phone screen, check <strong>Always allow from this computer</strong>, and tap <strong>Allow</strong>.
+                </div>
+                <div class="setup-step-actions">
+                  <button id="setupReconnectBtn" type="button" class="sm"></button>
+                  <button id="setupRestartAdbBtn" type="button" class="sm"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="setupPaneWifi" class="setup-pane">
+          <div class="wifi-card">
+            <div class="wifi-card-title" id="wifiCard1Title">Wireless Debugging (Android 11+, no cable)</div>
+            <ol class="wifi-steps">
+              <li>Make sure your phone and PC are on the <strong>same Wi-Fi network</strong>.</li>
+              <li>Open <strong>Developer options &rarr; Wireless debugging</strong> and turn it on.</li>
+              <li>Tap <strong>Pair device with pairing code</strong> to get the pairing address and 6-digit code.</li>
+            </ol>
+            <div class="wifi-section-sub">Step 1: Pair (first time only)</div>
+            <form id="wifiPairForm" class="wifi-form-row">
+              <input id="wifiPairAddr" type="text" placeholder="192.168.1.50:37099" autocomplete="off" />
+              <input id="wifiPairCode" type="text" placeholder="6-digit code" maxlength="6" autocomplete="off" class="wifi-code-input" />
+              <button id="wifiPairBtn" type="submit" class="sm"></button>
+            </form>
+            <div class="wifi-section-sub">Step 2: Connect</div>
+            <form id="wifiConnForm" class="wifi-form-row">
+              <input id="wifiConnAddr" type="text" placeholder="192.168.1.50:41234" autocomplete="off" />
+              <button id="wifiConnBtn" type="submit" class="primary sm"></button>
+            </form>
+            <div id="wifiResultMsg" class="wifi-result" style="display:none;"></div>
+          </div>
+
+          <div class="wifi-card">
+            <div class="wifi-card-title" id="wifiCard2Title">Switch USB Device to Wi-Fi (port 5555)</div>
+            <div class="setup-step-desc">
+              Already connected via USB? Click below to enable TCP/IP debugging on port 5555 and connect over Wi-Fi so you can unplug the cable.
+            </div>
+            <div class="setup-step-actions" style="margin-top:8px;">
+              <button id="enableWifiBtn" type="button" class="sm" disabled></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="setup-live-ind"><span class="dot-pulse"></span><span id="setupAutoStatus">Auto-detecting every 1.5s...</span></span>
+        <div class="modal-foot-right">
+          <button id="setupDoneBtn" type="button" class="primary sm">Close</button>
         </div>
       </div>
     </div>

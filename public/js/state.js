@@ -34,6 +34,10 @@ export const state = {
   sidebarCollapsed: localStorage.getItem(STORAGE_KEYS.sidebarCollapsed) === '1',
   activeMainTab: 'files',
   lastResizeEnd: 0,
+  lastConnected: false,
+  hasCheckedInitialDevice: false,
+  latestStatus: null,
+  setupPollTimer: null,
 };
 
 export const lfState = {

@@ -1,17 +1,51 @@
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
-import { ADB } from './config.mjs';
+import { getAdbPath } from './config.mjs';
 import { SANDBOX_FILE_HEADERS } from './security.mjs';
+
+let activeDeviceSerial = null;
+
+export function getActiveDeviceSerial() {
+  return activeDeviceSerial;
+}
+
+export function setActiveDeviceSerial(serial) {
+  activeDeviceSerial = serial || null;
+}
+
+export function getDeviceSelectArgs(serialOverride = null) {
+  const target = serialOverride || activeDeviceSerial;
+  return target ? ['-s', target] : [];
+}
+
+export function resolveActiveDevice(devices) {
+  if (!Array.isArray(devices) || devices.length === 0) {
+    activeDeviceSerial = null;
+    return null;
+  }
+  if (activeDeviceSerial) {
+    const existing = devices.find((d) => d.serial === activeDeviceSerial);
+    if (existing) return existing;
+  }
+  const authorized = devices.find((d) => d.state === 'device');
+  if (authorized) {
+    activeDeviceSerial = authorized.serial;
+    return authorized;
+  }
+  activeDeviceSerial = null;
+  return devices[0];
+}
 
 export function shQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
 export function execAdb(args, opts = {}) {
+  const fullArgs = opts.deviceSpecific ? [...getDeviceSelectArgs(opts.serial), ...args] : args;
   return new Promise((resolve, reject) => {
     execFile(
-      ADB,
-      args,
+      getAdbPath(),
+      fullArgs,
       {
         encoding: 'utf8',
         maxBuffer: opts.maxBuffer ?? 32 * 1024 * 1024,
@@ -28,6 +62,28 @@ export function execAdb(args, opts = {}) {
       }
     );
   });
+}
+
+export async function getDeviceWifiIp(serial) {
+  const args = [
+    ...getDeviceSelectArgs(serial),
+    'shell',
+    'ip -f inet addr show wlan0 2>/dev/null || ip route 2>/dev/null',
+  ];
+  const { stdout } = await execAdb(args, { timeout: 10_000 });
+  const text = stdout || '';
+
+  const inetMatch = text.match(/inet\s+(\d{1,3}(?:\.\d{1,3}){3})\/\d+/);
+  if (inetMatch && !inetMatch[1].startsWith('127.')) {
+    return inetMatch[1];
+  }
+
+  const srcMatch = text.match(/\bsrc\s+(\d{1,3}(?:\.\d{1,3}){3})\b/);
+  if (srcMatch && !srcMatch[1].startsWith('127.')) {
+    return srcMatch[1];
+  }
+
+  return null;
 }
 
 export function getRemoteMimeType(filePath) {
@@ -69,8 +125,9 @@ export function getRemoteMimeType(filePath) {
   return map[ext] || 'application/octet-stream';
 }
 
-export function parseDevices(output) {
-  const lines = output.split(/\r?\n/).slice(1);
+export function parseAllDevices(output) {
+  const devices = [];
+  const lines = String(output || '').split(/\r?\n/).slice(1);
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) continue;
@@ -83,16 +140,22 @@ export function parseDevices(output) {
       if (idx > 0) meta[part.slice(0, idx)] = part.slice(idx + 1);
     }
     if (serial) {
-      return {
+      devices.push({
         serial,
         state,
         model: meta.model ? meta.model.replace(/_/g, ' ') : serial,
         product: meta.product || '',
         device: meta.device || '',
-      };
+        transport: serial.includes(':') ? 'wifi' : 'usb',
+      });
     }
   }
-  return null;
+  return devices;
+}
+
+export function parseDevices(output) {
+  const all = parseAllDevices(output);
+  return all[0] || null;
 }
 
 export function parseDf(output) {
@@ -182,12 +245,13 @@ export function streamRemoteFile(req, res, remotePath, { asDownload = false, max
     headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encoded}`;
   }
 
-  const adbArgs =
+  const baseArgs =
     maxBytes > 0
       ? ['exec-out', 'head', '-c', String(maxBytes + 1), remotePath]
       : ['exec-out', 'cat', remotePath];
+  const adbArgs = [...getDeviceSelectArgs(), ...baseArgs];
 
-  const proc = spawn(ADB, adbArgs, {
+  const proc = spawn(getAdbPath(), adbArgs, {
     windowsHide: true,
   });
 
@@ -199,7 +263,6 @@ export function streamRemoteFile(req, res, remotePath, { asDownload = false, max
     stderrBuf += chunk.toString('utf8');
   });
 
-  // When maxBytes > 0 we buffer up to maxBytes + 1 so we can set X-Preview-Truncated header accurately
   if (maxBytes > 0) {
     const chunks = [];
     let total = 0;
