@@ -1,0 +1,11 @@
+node_modules/
+.thumb-cache/
+downloads/
+adb-explorer.db
+adb-explorer.db-shm
+adb-explorer.db-wal
+test-results/
+playwright-report/
+blob-report/
+__pycache__/
+*.pyc
