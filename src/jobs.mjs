@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { getAdbPath } from './config.mjs';
 import { getDeviceSelectArgs } from './adb.mjs';
+import { addLog } from './logger.mjs';
 
 export const jobs = [];
 let nextJobId = 1;
@@ -18,6 +19,7 @@ export function findJob(jobId) {
 
 export function createUploadJob(destDir, total) {
   const safeTotal = Math.max(1, Number(total) || 1);
+  addLog('info', 'upload', `Upload job started (${safeTotal} item(s))`, destDir);
   return recordJob({
     id: String(nextJobId++),
     kind: 'push',
@@ -42,6 +44,7 @@ export function finalizeUploadJob(job, errorMessage = null) {
     job.current = '';
     job.lastLine = errorMessage;
     job.finishedAt = new Date().toISOString();
+    addLog('error', 'upload', `Upload job #${job.id} failed`, errorMessage);
     return;
   }
   if (job.status === 'running') {
@@ -49,6 +52,7 @@ export function finalizeUploadJob(job, errorMessage = null) {
     job.current = '';
     job.finishedAt = new Date().toISOString();
     job.lastLine = `Uploaded ${job.completed}/${job.total}`;
+    addLog('info', 'upload', `Upload job #${job.id} finished: ${job.completed}/${job.total}`, job.destDir);
   }
 }
 
@@ -88,6 +92,7 @@ export function runAdbPushFile(localFilePath, remoteFilePath, onProgressLine) {
 
 export function createPullJob(paths, destDir) {
   const targetSerialArgs = getDeviceSelectArgs();
+  addLog('info', 'pull', `Pull job started (${paths.length} item(s))`, destDir);
   const job = recordJob({
     id: String(nextJobId++),
     kind: 'pull',
@@ -153,11 +158,13 @@ function runPullJob(job, deviceArgs) {
       if (!job.lastLine || job.lastLine.startsWith('Preparing:')) {
         job.lastLine = `Pulled ${job.completed}/${job.total}`;
       }
+      addLog('info', 'pull', `Pull job #${job.id} finished: ${job.completed}/${job.total}`, job.destDir);
     } catch (err) {
       job.status = 'error';
       job.error = err.message || String(err);
       job.finishedAt = new Date().toISOString();
       job.lastLine = job.error;
+      addLog('error', 'pull', `Pull job #${job.id} failed`, job.error);
     }
   })();
 }

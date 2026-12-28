@@ -27,12 +27,14 @@ import {
   registerDeviceConnectedHandler,
 } from './setup-wizard.js';
 import {
+  clearRecentFolders,
   closeSizesMenu,
   fetchStatus,
   initFilesViewEvents,
   loadDir,
   loadSidebarBookmarks,
   registerTabSwitchCallback,
+  renderRecentFolders,
   updateSelectionBar,
 } from './files-view.js';
 import {
@@ -40,15 +42,23 @@ import {
   registerLargeFilesTabSwitch,
   scanLargeFiles,
 } from './large-files.js';
+import {
+  initLogsEvents,
+  startLogsPolling,
+  stopLogsPolling,
+} from './logs-view.js';
 
 function hydrateStaticIcons() {
   $('mobileMenuBtn').innerHTML = icon('menu', 18);
   $('brandBox').innerHTML = `${icon('smartphone', 18)}<span>ADB Explorer</span>`;
   $('tabFilesBtn').innerHTML = `${icon('folder', 14)}<span>Files</span>`;
   $('tabLargeFilesBtn').innerHTML = `${icon('database', 14)}<span>Large files</span>`;
-  $('setupBtn').innerHTML = `${icon('plug', 14)}<span>Connect</span>`;
+  $('tabLogsBtn').innerHTML = `${icon('scroll-text', 14)}<span>Logs</span>`;
+  $('setupBtn').innerHTML = `<span id="connectDot" class="dot"></span>${icon('plug', 14)}<span>Connect</span>`;
   $('refreshBtn').innerHTML = `${icon('refresh-cw', 14)}<span>Refresh</span>`;
-  $('openDestBtn').innerHTML = `${icon('folder-open', 14)}<span class="bm-label">Open folder</span>`;
+  $('destInlineIcon').innerHTML = icon('hard-drive', 13);
+  $('openDestBtn').innerHTML = icon('folder-open', 14);
+  $('clearRecentBtn').innerHTML = icon('x', 12);
   $('upBtn').innerHTML = `${icon('arrow-up', 14)}<span>Up</span>`;
   $('newFolderBtn').innerHTML = `${icon('folder-plus', 14)}<span>New folder</span>`;
   $('uploadMenuBtn').innerHTML = `${icon('upload', 14)}<span>Upload</span>${icon('chevron-down', 13)}`;
@@ -87,19 +97,32 @@ function hydrateStaticIcons() {
 function switchMainTab(tab) {
   state.activeMainTab = tab;
   const isFiles = tab === 'files';
+  const isLarge = tab === 'large-files';
+  const isLogs = tab === 'logs';
+
   $('tabFilesBtn').classList.toggle('active', isFiles);
   $('tabFilesBtn').setAttribute('aria-selected', String(isFiles));
-  $('tabLargeFilesBtn').classList.toggle('active', !isFiles);
-  $('tabLargeFilesBtn').setAttribute('aria-selected', String(!isFiles));
+  $('tabLargeFilesBtn').classList.toggle('active', isLarge);
+  $('tabLargeFilesBtn').setAttribute('aria-selected', String(isLarge));
+  $('tabLogsBtn').classList.toggle('active', isLogs);
+  $('tabLogsBtn').setAttribute('aria-selected', String(isLogs));
+
   $('filesView').classList.toggle('active', isFiles);
-  $('largeFilesView').classList.toggle('active', !isFiles);
+  $('largeFilesView').classList.toggle('active', isLarge);
+  $('logsView').classList.toggle('active', isLogs);
+
   if (isFiles) {
+    stopLogsPolling();
     updateSelectionBar();
-  } else {
+  } else if (isLarge) {
+    stopLogsPolling();
     $('selectionBar').classList.remove('show');
     if (!lfState.hasScanned && !lfState.scanning) {
       scanLargeFiles();
     }
+  } else if (isLogs) {
+    $('selectionBar').classList.remove('show');
+    startLogsPolling();
   }
 }
 
@@ -111,6 +134,8 @@ initUploadEvents();
 initSetupWizardEvents();
 initFilesViewEvents();
 initLargeFilesEvents();
+initLogsEvents();
+renderRecentFolders();
 
 registerTabSwitchCallback(switchMainTab);
 registerLargeFilesTabSwitch(switchMainTab);
@@ -135,14 +160,9 @@ registerUploadCompleteHandler(refreshAfterFsChange);
 
 $('tabFilesBtn').onclick = () => switchMainTab('files');
 $('tabLargeFilesBtn').onclick = () => switchMainTab('large-files');
+$('tabLogsBtn').onclick = () => switchMainTab('logs');
 $('setupBtn').onclick = () => openSetupWizard('usb');
-$('statusPill').onclick = () => openSetupWizard('usb');
-$('statusPill').onkeydown = (e) => {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    openSetupWizard('usb');
-  }
-};
+$('clearRecentBtn').onclick = clearRecentFolders;
 
 $('refreshBtn').onclick = () => {
   fetchStatus();

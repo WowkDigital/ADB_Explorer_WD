@@ -61,6 +61,7 @@ import {
   jobs,
   runAdbPushFile,
 } from './jobs.mjs';
+import { addLog, clearLogs, getLogs } from './logger.mjs';
 
 export function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -142,6 +143,30 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function chunkQuotedPaths(paths, maxChars = 8_000) {
+  const chunks = [];
+  let current = [];
+  let currentLen = 0;
+
+  for (const p of paths) {
+    const qLen = shQuote(p).length + 1;
+    if (current.length > 0 && currentLen + qLen > maxChars) {
+      chunks.push(current);
+      current = [];
+      currentLen = 0;
+    }
+    current.push(p);
+    currentLen += qLen;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function isNameTooLongError(err) {
+  const text = `${err?.code || ''} ${err?.message || ''} ${err?.stderr || ''}`;
+  return /ENAMETOOLONG|File name too long|Argument list too long|E2BIG/i.test(text);
+}
+
 export async function handleApiRoute(req, res, url) {
   const pathname = url.pathname;
 
@@ -197,14 +222,30 @@ export async function handleApiRoute(req, res, url) {
     return true;
   }
 
+  if (req.method === 'GET' && pathname === '/api/logs') {
+    const sinceId = Number(url.searchParams.get('sinceId') || 0);
+    const level = url.searchParams.get('level') || 'all';
+    const limit = Number(url.searchParams.get('limit') || 250);
+    sendJson(res, 200, getLogs({ sinceId, level, limit }));
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/logs/clear') {
+    clearLogs();
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
   // Connection Wizard / ADB management endpoints
   if (req.method === 'POST' && pathname === '/api/adb/install') {
+    addLog('info', 'adb', 'Installing Android Platform-Tools');
     const adb = await installPlatformTools();
     sendJson(res, 200, { ok: adb.available, adb });
     return true;
   }
 
   if (req.method === 'POST' && pathname === '/api/adb/restart') {
+    addLog('cmd', 'adb', 'Restarting ADB server');
     await execAdb(['kill-server']).catch(() => {});
     await execAdb(['start-server'], { timeout: 15_000 });
     invalidateDirCache();
@@ -213,6 +254,7 @@ export async function handleApiRoute(req, res, url) {
   }
 
   if (req.method === 'POST' && pathname === '/api/adb/reconnect') {
+    addLog('cmd', 'adb', 'Sending ADB reconnect');
     await execAdb(['reconnect', 'offline']).catch(() => {});
     await execAdb(['reconnect']).catch(() => {});
     sendJson(res, 200, { ok: true });
@@ -224,6 +266,7 @@ export async function handleApiRoute(req, res, url) {
     const serial = validateDeviceSerial(body.serial);
     setActiveDeviceSerial(serial);
     invalidateDirCache();
+    addLog('info', 'adb', `Selected active device: ${serial}`);
     sendJson(res, 200, { ok: true, activeSerial: serial });
     return true;
   }
@@ -232,6 +275,7 @@ export async function handleApiRoute(req, res, url) {
     const body = await readJsonBody(req);
     const hostPort = validateHostPort(body.hostPort);
     const code = validatePairingCode(body.code);
+    addLog('cmd', 'adb', `Pairing wirelessly with ${hostPort}`);
     const { stdout, stderr } = await execAdb(['pair', hostPort, code], { timeout: 20_000 });
     const output = `${stdout || ''}\n${stderr || ''}`.trim();
     if (/failed|error/i.test(output)) {
@@ -244,6 +288,7 @@ export async function handleApiRoute(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/adb/connect') {
     const body = await readJsonBody(req);
     const hostPort = validateHostPort(body.hostPort);
+    addLog('cmd', 'adb', `Connecting wirelessly to ${hostPort}`);
     const { stdout, stderr } = await execAdb(['connect', hostPort], { timeout: 15_000 });
     const output = `${stdout || ''}\n${stderr || ''}`.trim();
     if (/failed|unable|cannot/i.test(output)) {
@@ -257,6 +302,7 @@ export async function handleApiRoute(req, res, url) {
   if (req.method === 'POST' && pathname === '/api/adb/disconnect') {
     const body = await readJsonBody(req);
     const hostPort = validateHostPort(body.hostPort);
+    addLog('cmd', 'adb', `Disconnecting wireless device ${hostPort}`);
     const { stdout, stderr } = await execAdb(['disconnect', hostPort], { timeout: 10_000 });
     if (getActiveDeviceSerial() === hostPort) {
       setActiveDeviceSerial(null);
@@ -587,6 +633,7 @@ export async function handleApiRoute(req, res, url) {
     assertWritableRemoteTarget(normFull, 'create');
 
     await execAdb(['shell', `mkdir -p -- ${shQuote(normFull)}`], { deviceSpecific: true });
+    addLog('cmd', 'api', `Created folder: ${normFull}`);
     invalidateDirCache(parent);
     invalidateFolderSizeTree(parent);
     sendJson(res, 200, { ok: true, path: normFull });
@@ -633,14 +680,43 @@ export async function handleApiRoute(req, res, url) {
       return true;
     }
 
-    const quotedSources = toMove.map(shQuote).join(' ');
-    await execAdb(
-      [
-        'shell',
-        `mkdir -p -- ${shQuote(destDir)} && mv -n -t ${shQuote(destDir)} -- ${quotedSources}`,
-      ],
-      { deviceSpecific: true }
-    );
+    await execAdb(['shell', `mkdir -p -- ${shQuote(destDir)}`], { deviceSpecific: true });
+
+    const chunks = chunkQuotedPaths(toMove, 8_000);
+    let movedCount = 0;
+
+    for (const chunk of chunks) {
+      const quotedChunk = chunk.map(shQuote).join(' ');
+      try {
+        await execAdb(
+          ['shell', `mv -n -t ${shQuote(destDir)} -- ${quotedChunk}`],
+          { timeout: 120_000, deviceSpecific: true }
+        );
+        movedCount += chunk.length;
+      } catch (err) {
+        if (!isNameTooLongError(err)) throw err;
+        addLog('warn', 'adb', `Bulk move hit length limit (${chunk.length} items); retrying individually`);
+        for (const src of chunk) {
+          const parentDir = path.posix.dirname(src);
+          const baseName = path.posix.basename(src);
+          try {
+            await execAdb(
+              ['shell', `cd -- ${shQuote(parentDir)} && mv -n -t ${shQuote(destDir)} -- ${shQuote(baseName)}`],
+              { timeout: 120_000, deviceSpecific: true }
+            );
+            movedCount += 1;
+          } catch (singleErr) {
+            const msg = isNameTooLongError(singleErr)
+              ? `File name too long on device: ${baseName}`
+              : (singleErr?.stderr?.trim() || singleErr?.message || `Failed to move: ${baseName}`);
+            addLog('error', 'adb', msg, src);
+            throw new HttpError(400, msg);
+          }
+        }
+      }
+    }
+
+    addLog('cmd', 'api', `Moved ${movedCount} item(s) to ${destDir}`, `${chunks.length} batch(es)`);
     for (const p of parentsToInvalidate) {
       invalidateDirCache(p);
       invalidateFolderSizeTree(p);
@@ -648,7 +724,7 @@ export async function handleApiRoute(req, res, url) {
     for (const s of toMove) {
       invalidateFolderSizeTree(s);
     }
-    sendJson(res, 200, { ok: true, moved: toMove.length, destDir });
+    sendJson(res, 200, { ok: true, moved: movedCount, destDir });
     return true;
   }
 
@@ -672,9 +748,41 @@ export async function handleApiRoute(req, res, url) {
       parentsToInvalidate.add(path.posix.dirname(p));
     }
 
-    const quoted = normalized.map(shQuote).join(' ');
-    await execAdb(['shell', `rm -rf -- ${quoted}`], { timeout: 120_000, deviceSpecific: true });
+    const chunks = chunkQuotedPaths(normalized, 8_000);
+    let deletedCount = 0;
 
+    for (const chunk of chunks) {
+      const quotedChunk = chunk.map(shQuote).join(' ');
+      try {
+        await execAdb(['shell', `rm -rf -- ${quotedChunk}`], {
+          timeout: 120_000,
+          deviceSpecific: true,
+        });
+        deletedCount += chunk.length;
+      } catch (err) {
+        if (!isNameTooLongError(err)) throw err;
+        addLog('warn', 'adb', `Bulk delete hit length limit (${chunk.length} items); retrying individually`);
+        for (const target of chunk) {
+          const parentDir = path.posix.dirname(target);
+          const baseName = path.posix.basename(target);
+          try {
+            await execAdb(
+              ['shell', `cd -- ${shQuote(parentDir)} && rm -rf -- ${shQuote(baseName)}`],
+              { timeout: 120_000, deviceSpecific: true }
+            );
+            deletedCount += 1;
+          } catch (singleErr) {
+            const msg = isNameTooLongError(singleErr)
+              ? `File name too long on device: ${baseName}`
+              : (singleErr?.stderr?.trim() || singleErr?.message || `Failed to delete: ${baseName}`);
+            addLog('error', 'adb', msg, target);
+            throw new HttpError(400, msg);
+          }
+        }
+      }
+    }
+
+    addLog('cmd', 'api', `Deleted ${deletedCount} item(s)`, `${chunks.length} batch(es)`);
     for (const p of parentsToInvalidate) {
       invalidateDirCache(p);
       invalidateFolderSizeTree(p);
@@ -684,7 +792,7 @@ export async function handleApiRoute(req, res, url) {
       invalidateFolderSizeTree(p);
     }
 
-    sendJson(res, 200, { ok: true, deleted: normalized.length });
+    sendJson(res, 200, { ok: true, deleted: deletedCount });
     return true;
   }
 

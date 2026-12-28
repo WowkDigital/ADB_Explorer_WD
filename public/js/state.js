@@ -5,11 +5,26 @@ export const STORAGE_KEYS = {
   sidebarCollapsed: 'adb_sidebar_collapsed',
   colWidths: 'adb_col_widths_v3',
   autoSizes: 'adb_auto_sizes',
+  recentFolders: 'adb_recent_folders',
+  destDir: 'adb_dest_dir',
 };
+
+function loadRecentFolders() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.recentFolders) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((item) => item && typeof item.path === 'string' && typeof item.name === 'string')
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
 
 export const state = {
   currentPath: '/sdcard',
   bookmarks: [{ label: 'Internal Storage', path: '/sdcard', icon: 'hard-drive' }],
+  recentFolders: loadRecentFolders(),
   entries: [],
   filtered: [],
   selected: new Set(),

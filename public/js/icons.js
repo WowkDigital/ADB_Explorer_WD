@@ -56,6 +56,8 @@ export const LUCIDE_PATHS = {
   'circle-alert': '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
   'terminal': '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
   'radio': '<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>',
+  'clock': '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  'scroll-text': '<path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v3h4"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M15 8h-5"/><path d="M15 12h-5"/>',
 };
 
 export function icon(name, size = 15, extraClass = '') {
@@ -65,6 +67,21 @@ export function icon(name, size = 15, extraClass = '') {
 }
 
 export const HIDDEN_ROOT_DIRS = new Set(['Android', 'ramdump']);
+
+export const SYSTEM_BOOKMARK_ORDER = [
+  'dcim',
+  'pictures',
+  'movies',
+  'download',
+  'downloads',
+  'documents',
+  'music',
+  'recordings',
+  'audiobooks',
+  'podcasts',
+];
+
+export const SYSTEM_BOOKMARK_NAMES = new Set(SYSTEM_BOOKMARK_ORDER);
 
 const ROOT_ICON_MAP = {
   dcim: 'camera',

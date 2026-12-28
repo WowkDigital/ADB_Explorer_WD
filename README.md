@@ -27,10 +27,12 @@ When you open `http://127.0.0.1:4321`, if no Android device is connected yet, th
 
 - **Out-of-the-box setup** — bundled Windows ADB (`vendor/platform-tools-win32/`), automatic Platform-Tools downloader on macOS/Linux (and 1-click button inside the UI), cross-platform launchers, zero Python dependency
 - **ADB Connection Setup Wizard** — live 4-step USB checklist with Samsung/Xiaomi/Pixel tips, unauthorized prompt helper (`Re-trigger prompt` / `Restart ADB server`), Android 11+ Wireless Debugging pairing & connect, 1-click USB-to-Wi-Fi (`port 5555`) switch, and multi-device selector
-- **File browser** with breadcrumbs, dynamic root bookmarks, live search filter, sorting by column header (`Name`, `Items`, `Size`, `Modified`), resizable columns, and right-anchored actions
+- **File browser** with breadcrumbs, core system `Bookmarks` + separate `Recent` folders, compact auto-expanding filter, sorting by column header (`Name`, `Items`, `Size`, `Modified`), resizable columns, right-anchored actions, and inline local destination selector
 - **Empty folders & item counts** — dedicated `Items` column with muted styling for empty folders
-- **Gallery view** with native Node.js `sharp` + pure-JS JPEG EXIF fast-path WebP thumbnails cached on disk and SQLite
+- **Gallery view** — native Node.js `sharp` + pure-JS JPEG EXIF fast-path WebP thumbnails for images, plus clean icon tile cards with extension badges for non-image files
 - **Large files tab** — dedicated tab to scan storage for large files (default `>= 2 GB`, customizable in `MB`/`GB` with quick presets) to clean up space
+- **Logs tab** — live in-app server/ADB/transfer log viewer with level filtering and clear action
+- **Compact header** — SVG storage pie chart with short `used / total` label and `Connect` button with live status indicator dot
 - **Sizes menu** — calculate current folder size, all subfolder sizes in one ADB call, or enable `Auto sizes` mode while browsing (persisted in SQLite via `node:sqlite`)
 - **File operations** — upload files or entire folders from PC (`adb push`, via `Upload` menu or OS drag-and-drop), create folders, move via folder picker or drag-and-drop, pull files/folders (`adb pull -a`), and delete with confirmation dialogs
 - **Responsive UI** — collapsible icon-only desktop sidebar, off-canvas mobile drawer, Lucide inline SVG icons (zero emojis), custom dark checkboxes and scrollbars
@@ -55,6 +57,7 @@ src/
   adb.mjs               # ADB execution, multi-device selection, ls/df parsers, streaming
   thumbs.mjs            # Native Node sharp + pure-JS EXIF fast-path WebP thumbnails
   jobs.mjs              # Background adb pull / adb push job queue
+  logger.mjs            # In-memory ring-buffer logger for the Logs tab
   routes.mjs            # /api/* HTTP route handlers (including /api/adb/* wizard APIs)
 public/
   index.html            # Clean HTML layout shell & Connection Setup Wizard modal
@@ -70,6 +73,7 @@ public/
     upload.js           # PC-to-device file/folder upload & OS drag-and-drop
     files-view.js       # Table/Gallery rendering, bookmarks, sizes, sorting
     large-files.js      # Large files scanner tab
+    logs-view.js        # Live server/ADB Logs tab viewer
     jobs-drawer.js      # ADB pull / push transfer queue drawer
 tests/
   app.test.mjs          # Node API & security integration tests

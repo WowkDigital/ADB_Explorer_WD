@@ -22,6 +22,7 @@ import {
 } from './src/security.mjs';
 import { handleApiRoute, sendJson } from './src/routes.mjs';
 import { getThumbEngineName } from './src/thumbs.mjs';
+import { addLog } from './src/logger.mjs';
 
 const STATIC_MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -115,10 +116,12 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 404, { error: 'Not found' });
   } catch (err) {
     if (err instanceof HttpError) {
+      addLog('warn', 'api', `${req.method} ${req.url} -> ${err.status}`, err.message);
       sendJson(res, err.status, { error: err.message });
       return;
     }
     const message = err?.stderr?.trim() || err?.message || 'Server error';
+    addLog('error', 'server', `${req.method} ${req.url} -> 500`, message);
     sendJson(res, 500, { error: message });
   }
 });
@@ -127,6 +130,12 @@ const shouldOpen = process.argv.includes('--open');
 
 server.listen(PORT, HOST, () => {
   const appUrl = `http://${HOST}:${PORT}`;
+  addLog(
+    'info',
+    'server',
+    `ADB Explorer started on ${appUrl}`,
+    `ADB (${getAdbSource()}): ${getAdbPath()} | thumbs: ${getThumbEngineName()}`
+  );
   console.log(`ADB Explorer listening on ${appUrl}`);
   console.log(`Using ADB (${getAdbSource()}): ${getAdbPath()}`);
   console.log(`Default destination: ${DEFAULT_DEST}`);

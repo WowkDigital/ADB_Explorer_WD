@@ -1,5 +1,6 @@
 import {
-  HIDDEN_ROOT_DIRS,
+  SYSTEM_BOOKMARK_NAMES,
+  SYSTEM_BOOKMARK_ORDER,
   getBookmarkIcon,
   getEntryIconInfo,
   getPreviewKind,
@@ -42,13 +43,13 @@ const thumbObserver = new IntersectionObserver(
 
 function getActiveViewItemsCount() {
   if (state.viewMode === 'gallery') {
-    return state.filtered.filter((e) => getPreviewKind(e) === 'image').length;
+    return state.filtered.filter((e) => e.type !== 'dir').length;
   }
   return state.filtered.length;
 }
 
 export async function fetchStatus() {
-  const pill = $('statusPill');
+  const setupBtn = $('setupBtn');
   try {
     const data = await apiGet('/api/status');
     const wasConnected = state.lastConnected;
@@ -57,26 +58,38 @@ export async function fetchStatus() {
 
     if (data.defaultDest && !state.defaultDest) {
       state.defaultDest = data.defaultDest;
-      if (!$('destDirInput').value) $('destDirInput').value = data.defaultDest;
+      if (!$('destDirInput').value) {
+        const savedDest = localStorage.getItem(STORAGE_KEYS.destDir);
+        $('destDirInput').value = savedDest || data.defaultDest;
+      }
     }
+
+    setupBtn.classList.remove('conn-ok', 'conn-warn', 'conn-err');
     if (data.connected && data.device) {
-      pill.className = 'pill ok clickable';
-      pill.innerHTML = `<span class="dot"></span><span>${escapeHtml(data.device.model)} (${escapeHtml(data.device.serial)})</span>`;
+      setupBtn.classList.add('conn-ok');
+      setupBtn.title = `Connected: ${data.device.model} (${data.device.serial}) — click to manage`;
     } else if (data.device) {
-      pill.className = 'pill warn clickable';
-      pill.innerHTML = `<span class="dot"></span><span>${escapeHtml(data.device.serial)}: ${escapeHtml(data.device.state)}</span>`;
+      setupBtn.classList.add('conn-warn');
+      setupBtn.title = `${data.device.serial}: ${data.device.state} — click to authorize`;
     } else if (data.adb && !data.adb.available) {
-      pill.className = 'pill err clickable';
-      pill.innerHTML = `<span class="dot"></span><span>ADB not installed</span>`;
+      setupBtn.classList.add('conn-err');
+      setupBtn.title = 'ADB not installed — click to set up';
     } else {
-      pill.className = 'pill err clickable';
-      pill.innerHTML = `<span class="dot"></span><span>No ADB device</span>`;
+      setupBtn.classList.add('conn-err');
+      setupBtn.title = 'No ADB device connected — click to connect';
     }
+
     if (data.storage) {
-      $('storageBox').style.display = 'flex';
-      $('storageText').textContent = `Storage: ${data.storage.used} / ${data.storage.size} (${data.storage.avail} free)`;
       const pct = Math.min(100, Math.max(0, parseInt(String(data.storage.usePct || '0'), 10) || 0));
-      $('storageBar').style.width = `${pct}%`;
+      $('storageBox').style.display = 'flex';
+      $('storageText').textContent = `${data.storage.used} / ${data.storage.size}`;
+      $('storageBox').title = `Storage: ${data.storage.used} / ${data.storage.size} (${data.storage.avail} free, ${pct}% used)`;
+      const arc = $('storagePieArc');
+      if (arc) {
+        arc.setAttribute('stroke-dasharray', `${pct}, 100`);
+        arc.classList.toggle('warn', pct >= 80 && pct < 92);
+        arc.classList.toggle('danger', pct >= 92);
+      }
     } else {
       $('storageBox').style.display = 'none';
     }
@@ -93,8 +106,9 @@ export async function fetchStatus() {
       loadDir(state.currentPath || '/sdcard', true);
     }
   } catch {
-    pill.className = 'pill err clickable';
-    pill.innerHTML = `<span class="dot"></span><span>Connection error</span>`;
+    setupBtn.classList.remove('conn-ok', 'conn-warn');
+    setupBtn.classList.add('conn-err');
+    setupBtn.title = 'Connection error — click to open ADB setup';
   }
 }
 
@@ -103,8 +117,13 @@ export async function loadSidebarBookmarks(nocache = false) {
     const q = new URLSearchParams({ path: '/sdcard', hidden: '0', nocache: nocache ? '1' : '0' });
     const data = await apiGet(`/api/list?${q}`);
     const dirs = (data.entries || []).filter(
-      (e) => e.type === 'dir' && !HIDDEN_ROOT_DIRS.has(e.name) && !e.name.startsWith('com.')
+      (e) => e.type === 'dir' && SYSTEM_BOOKMARK_NAMES.has(e.name.toLowerCase())
     );
+    dirs.sort((a, b) => {
+      const ia = SYSTEM_BOOKMARK_ORDER.indexOf(a.name.toLowerCase());
+      const ib = SYSTEM_BOOKMARK_ORDER.indexOf(b.name.toLowerCase());
+      return ia - ib;
+    });
     state.bookmarks = [
       { label: 'Internal Storage', path: '/sdcard', icon: 'hard-drive' },
       ...dirs.map((d) => ({
@@ -116,6 +135,52 @@ export async function loadSidebarBookmarks(nocache = false) {
     renderBookmarks();
   } catch {
     // Keep existing bookmarks on transient error
+  }
+}
+
+export function recordRecentFolder(folderPath) {
+  if (!folderPath || folderPath === '/' || folderPath === '/sdcard') return;
+  const parts = folderPath.split('/').filter(Boolean);
+  const name = parts[parts.length - 1] || folderPath;
+  state.recentFolders = [
+    { path: folderPath, name },
+    ...state.recentFolders.filter((item) => item.path !== folderPath),
+  ].slice(0, 8);
+  localStorage.setItem(STORAGE_KEYS.recentFolders, JSON.stringify(state.recentFolders));
+  renderRecentFolders();
+}
+
+export function clearRecentFolders() {
+  state.recentFolders = [];
+  localStorage.removeItem(STORAGE_KEYS.recentFolders);
+  renderRecentFolders();
+}
+
+export function renderRecentFolders() {
+  const box = $('recentFolders');
+  if (!box) return;
+  box.innerHTML = '';
+
+  if (state.recentFolders.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'recent-empty';
+    empty.textContent = 'No recent folders yet';
+    box.appendChild(empty);
+    return;
+  }
+
+  for (const item of state.recentFolders) {
+    const btn = document.createElement('button');
+    btn.className = 'bm' + (state.currentPath === item.path ? ' active' : '');
+    btn.title = item.path;
+    btn.innerHTML = `${icon('clock', 15)}<span class="bm-label">${escapeHtml(item.name)}</span>`;
+    btn.onclick = () => {
+      setMobileSidebarOpen(false);
+      tabSwitchCallback('files');
+      loadDir(item.path);
+    };
+    attachDropTarget(btn, item.path);
+    box.appendChild(btn);
   }
 }
 
@@ -266,8 +331,10 @@ export async function loadDir(targetPath, nocache = false) {
     const data = await apiGet(`/api/list?${q}`);
     state.currentPath = data.path;
     state.entries = data.entries || [];
+    recordRecentFolder(data.path);
     renderBreadcrumbs();
     renderBookmarks();
+    renderRecentFolders();
     updateCurrentDirCountBadge();
     updateSortIndicators();
     applyFilterAndSort();
@@ -585,8 +652,7 @@ function renderGallery() {
   container.innerHTML = '';
 
   const dirs = state.filtered.filter((e) => e.type === 'dir');
-  const images = state.filtered.filter((e) => getPreviewKind(e) === 'image');
-  const otherCount = state.filtered.length - dirs.length - images.length;
+  const files = state.filtered.filter((e) => e.type !== 'dir');
 
   if (dirs.length > 0) {
     const title = document.createElement('div');
@@ -615,38 +681,61 @@ function renderGallery() {
     container.appendChild(chips);
   }
 
-  if (images.length > 0) {
+  if (files.length > 0) {
     const title = document.createElement('div');
     title.className = 'gallery-section-title';
-    title.textContent = `Images (${images.length})`;
+    title.textContent = `Files (${files.length})`;
     container.appendChild(title);
 
     const grid = document.createElement('div');
     grid.className = 'gallery-grid';
-    const slice = images.slice(0, state.renderLimit);
+    const slice = files.slice(0, state.renderLimit);
 
     slice.forEach((entry, idx) => {
       const card = document.createElement('div');
       const isSelected = state.selected.has(entry.path);
+      const isImage = getPreviewKind(entry) === 'image';
       card.className = 'g-card' + (isSelected ? ' selected' : '');
       attachDragSource(card, entry.path);
 
       const wrap = document.createElement('div');
-      wrap.className = 'g-thumb-wrap';
-      wrap.onclick = () => openPreview(entry.path);
-
-      const img = document.createElement('img');
-      img.alt = entry.name;
-      img.decoding = 'async';
-      img.loading = 'lazy';
-      img.dataset.src = thumbUrl(entry);
-      img.onload = () => wrap.classList.add('loaded');
-      img.onerror = () => {
-        wrap.classList.add('loaded');
-        img.style.display = 'none';
+      wrap.className = isImage ? 'g-thumb-wrap' : 'g-thumb-wrap g-file-tile';
+      wrap.onclick = () => {
+        if (getPreviewKind(entry)) {
+          openPreview(entry.path);
+        } else {
+          window.location.href = `/api/download?path=${encodeURIComponent(entry.path)}`;
+        }
       };
-      wrap.appendChild(img);
-      thumbObserver.observe(img);
+
+      if (isImage) {
+        const img = document.createElement('img');
+        img.alt = entry.name;
+        img.decoding = 'async';
+        img.loading = 'lazy';
+        img.dataset.src = thumbUrl(entry);
+        img.onload = () => wrap.classList.add('loaded');
+        img.onerror = () => {
+          wrap.classList.add('loaded');
+          img.style.display = 'none';
+        };
+        wrap.appendChild(img);
+        thumbObserver.observe(img);
+      } else {
+        const info = getEntryIconInfo(entry);
+        const iconSpan = document.createElement('span');
+        iconSpan.className = `icon-box ${info.cls}`;
+        iconSpan.innerHTML = icon(info.name, 42);
+        wrap.appendChild(iconSpan);
+
+        const rawExt = (entry.ext || '').replace(/^\./, '');
+        if (rawExt) {
+          const badge = document.createElement('span');
+          badge.className = 'g-ext-badge';
+          badge.textContent = rawExt.toUpperCase();
+          wrap.appendChild(badge);
+        }
+      }
 
       const cbBox = document.createElement('div');
       cbBox.className = 'g-cb';
@@ -656,7 +745,7 @@ function renderGallery() {
       cb.checked = isSelected;
       cb.onclick = (ev) => {
         ev.stopPropagation();
-        toggleSelectWithShift(entry.path, idx, images, cb.checked, ev.shiftKey);
+        toggleSelectWithShift(entry.path, idx, files, cb.checked, ev.shiftKey);
       };
       cbBox.appendChild(cb);
       wrap.appendChild(cbBox);
@@ -699,31 +788,20 @@ function renderGallery() {
     });
 
     container.appendChild(grid);
-    if (images.length > state.renderLimit) {
+    if (files.length > state.renderLimit) {
       sentinel.style.display = 'flex';
-      sentinel.textContent = `Showing ${slice.length} of ${images.length} images — scroll to load more`;
+      sentinel.textContent = `Showing ${slice.length} of ${files.length} files — scroll to load more`;
     } else {
       sentinel.style.display = 'none';
     }
-  } else {
+  } else if (dirs.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty';
-    empty.textContent = 'No images in this folder';
+    empty.textContent = 'No files or folders to display';
     container.appendChild(empty);
     sentinel.style.display = 'none';
-  }
-
-  if (otherCount > 0) {
-    const note = document.createElement('div');
-    note.className = 'gallery-note';
-    const span = document.createElement('span');
-    span.textContent = `Hidden non-image files: ${otherCount}`;
-    const sw = document.createElement('button');
-    sw.className = 'sm';
-    sw.innerHTML = `${icon('list', 13)}<span>Switch to list</span>`;
-    sw.onclick = () => setViewMode('list');
-    note.append(span, sw);
-    container.appendChild(note);
+  } else {
+    sentinel.style.display = 'none';
   }
 }
 
@@ -773,11 +851,21 @@ export function initFilesViewEvents() {
   let filterTimer = null;
   $('filterInput').oninput = (e) => {
     const val = e.target.value;
+    $('searchWrap').classList.toggle('has-value', val.trim().length > 0);
     if (filterTimer) clearTimeout(filterTimer);
     filterTimer = setTimeout(() => {
       state.filter = val;
       applyFilterAndSort();
     }, 120);
+  };
+
+  $('destDirInput').onchange = (e) => {
+    const val = e.target.value.trim();
+    if (val) {
+      localStorage.setItem(STORAGE_KEYS.destDir, val);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.destDir);
+    }
   };
 
   $('sortSelect').onchange = (e) => {

@@ -124,8 +124,13 @@ test('GET / and modular frontend assets serve English UI, Lucide icons, security
   assert.equal(html.includes('id="uploadFolderInput"'), true);
   assert.equal(html.includes('id="tabFilesBtn"'), true);
   assert.equal(html.includes('id="tabLargeFilesBtn"'), true);
+  assert.equal(html.includes('id="tabLogsBtn"'), true);
+  assert.equal(html.includes('id="logsView"'), true);
   assert.equal(html.includes('id="largeFilesView"'), true);
   assert.equal(html.includes('id="largeFilesModal"'), false);
+  assert.equal(html.includes('id="storagePie"'), true);
+  assert.equal(html.includes('id="recentFolders"'), true);
+  assert.equal(html.includes('id="statusPill"'), false);
   assert.equal(html.includes('id="deleteSelectedBtn"'), true);
   assert.equal(html.includes('id="dirItemCount"'), true);
   assert.equal(html.includes('data-sort="name"'), true);
@@ -137,7 +142,9 @@ test('GET / and modular frontend assets serve English UI, Lucide icons, security
   const controlsStart = html.indexOf('<div class="controls-bar">');
   const selectionStart = html.indexOf('<div id="selectionBar"');
   const newFolderPos = html.indexOf('id="newFolderBtn"');
+  const destInputPos = html.indexOf('id="destDirInput"');
   assert.ok(newFolderPos > controlsStart && newFolderPos < selectionStart);
+  assert.ok(destInputPos > controlsStart && destInputPos < selectionStart, '#destDirInput should be in .controls-bar');
 
   // Verify modular CSS & ESM JS assets load cleanly
   const cssRes = await fetch(`${BASE}/css/styles.css`);
@@ -441,17 +448,25 @@ test('GET /api/thumb serves WebP thumbnail via sharp with sandboxed headers and 
 });
 
 test('GET /api/folder-counts returns item counts including empty folders and names with spaces', async () => {
-  const first = await fetch(`${BASE}/api/folder-counts?path=/sdcard&nocache=1`).then((r) =>
-    r.json()
-  );
-  assert.equal(first.cached, false);
-  assert.equal(typeof first.counts, 'object');
-  assert.equal(typeof first.counts['/sdcard/DCIM'], 'number');
-  assert.equal(typeof first.counts['/sdcard/Files by Google'], 'number');
-  assert.equal(first.counts['/sdcard/Alarms'], 0);
+  const spacedName = '_adb space count test';
+  const spacedPath = `/sdcard/${spacedName}`;
+  await postJson('/api/mkdir', { parentPath: '/sdcard', name: spacedName });
 
-  const second = await fetch(`${BASE}/api/folder-counts?path=/sdcard`).then((r) => r.json());
-  assert.equal(second.cached, true);
+  try {
+    const first = await fetch(`${BASE}/api/folder-counts?path=/sdcard&nocache=1`).then((r) =>
+      r.json()
+    );
+    assert.equal(first.cached, false);
+    assert.equal(typeof first.counts, 'object');
+    assert.equal(typeof first.counts['/sdcard/DCIM'], 'number');
+    assert.equal(first.counts[spacedPath], 0);
+    assert.equal(first.counts['/sdcard/Alarms'], 0);
+
+    const second = await fetch(`${BASE}/api/folder-counts?path=/sdcard`).then((r) => r.json());
+    assert.equal(second.cached, true);
+  } finally {
+    await adbShell(`rm -rf -- '${spacedPath}'`).catch(() => {});
+  }
 });
 
 test('POST /api/delete blocks protected paths, .. traversal, symlink aliases, and deletes a temporary folder', async () => {
@@ -576,6 +591,62 @@ test('POST /api/upload streams files and nested folders via ADB push and blocks 
   } finally {
     await adbShell(`rm -rf -- '${tmpDir}'`).catch(() => {});
   }
+});
+
+test('Bulk POST /api/move and POST /api/delete handle 120 long-named files without ENAMETOOLONG', async () => {
+  const srcDir = '/sdcard/_adb_bulk_long_src';
+  const dstDir = '/sdcard/_adb_bulk_long_dst';
+  const longPad = 'very_long_filename_segment_for_chunking_test_0123456789abcdef_';
+  const fileNames = Array.from({ length: 120 }, (_, i) => `${longPad}${String(i + 1).padStart(3, '0')}.txt`);
+  const srcPaths = fileNames.map((n) => `${srcDir}/${n}`);
+  const dstPaths = fileNames.map((n) => `${dstDir}/${n}`);
+
+  await adbShell(
+    `rm -rf -- '${srcDir}' '${dstDir}' && mkdir -p -- '${srcDir}' '${dstDir}' && ` +
+      `cd -- '${srcDir}' && for i in $(seq -w 1 120); do : > '${longPad}'"$i".txt; done`
+  );
+
+  try {
+    const moveRes = await postJson('/api/move', { sources: srcPaths, destDir: dstDir });
+    assert.equal(moveRes.status, 200);
+    const moveData = await moveRes.json();
+    assert.equal(moveData.moved, 120);
+
+    const dstList = await fetch(`${BASE}/api/list?path=${encodeURIComponent(dstDir)}&nocache=1`).then((r) => r.json());
+    assert.equal(dstList.entries.length, 120);
+
+    const delRes = await postJson('/api/delete', { paths: dstPaths });
+    assert.equal(delRes.status, 200);
+    const delData = await delRes.json();
+    assert.equal(delData.deleted, 120);
+
+    const dstAfter = await fetch(`${BASE}/api/list?path=${encodeURIComponent(dstDir)}&nocache=1`).then((r) => r.json());
+    assert.equal(dstAfter.entries.length, 0);
+  } finally {
+    await adbShell(`rm -rf -- '${srcDir}' '${dstDir}'`).catch(() => {});
+  }
+});
+
+test('GET /api/logs and POST /api/logs/clear expose ring-buffer logs and enforce CSRF', async () => {
+  const noCsrf = await fetch(`${BASE}/api/logs/clear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(noCsrf.status, 403);
+
+  const res = await fetch(`${BASE}/api/logs`);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.ok(Array.isArray(data.logs) && data.logs.length > 0);
+  assert.equal(typeof data.total, 'number');
+
+  const clearRes = await postJson('/api/logs/clear', {});
+  assert.equal(clearRes.status, 200);
+
+  const after = await fetch(`${BASE}/api/logs`).then((r) => r.json());
+  assert.equal(after.logs.length, 1);
+  assert.equal(after.logs[0].message, 'Logs cleared');
 });
 
 test('GET /api/large-files returns files sorted descending by size', async () => {

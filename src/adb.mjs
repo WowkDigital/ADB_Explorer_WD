@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { getAdbPath } from './config.mjs';
+import { addLog } from './logger.mjs';
 import { SANDBOX_FILE_HEADERS } from './security.mjs';
 
 let activeDeviceSerial = null;
@@ -56,6 +57,8 @@ export function execAdb(args, opts = {}) {
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;
+          const cmdSummary = fullArgs.join(' ').slice(0, 240);
+          addLog('error', 'adb', `ADB command failed`, `${cmdSummary}\n${(stderr || err.message || '').trim()}`);
           return reject(err);
         }
         resolve({ stdout, stderr });

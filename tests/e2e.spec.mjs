@@ -9,11 +9,23 @@ test.describe('ADB Explorer E2E', () => {
     });
 
     await page.goto('/');
-    await expect(page.locator('#statusPill.pill.ok')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#setupBtn.conn-ok')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#connectDot')).toBeVisible();
     await expect(page.locator('#fileTbody tr').first()).toBeVisible({ timeout: 10_000 });
 
     const bmCount = await page.locator('#bookmarks .bm').count();
     expect(bmCount).toBeGreaterThan(1);
+
+    // Storage SVG pie chart with short text (no "Storage:" / "free")
+    await expect(page.locator('#storagePie')).toBeVisible();
+    const stText = await page.locator('#storageText').innerText();
+    expect(stText).toMatch(/\S+\s*\/\s*\S+/);
+    expect(stText.toLowerCase()).not.toContain('free');
+    expect(stText.toLowerCase()).not.toContain('storage');
+
+    // Local destination input lives in .controls-bar, not inside #sidebar
+    expect(await page.locator('.controls-bar #destDirInput').count()).toBe(1);
+    expect(await page.locator('#sidebar #destDirInput').count()).toBe(0);
 
     await expect(page.locator('th[data-sort="name"]')).toBeVisible();
     await expect(page.locator('th[data-sort="items"]')).toBeVisible();
@@ -193,7 +205,7 @@ test.describe('ADB Explorer E2E', () => {
     });
 
     await page.goto('/');
-    await expect(page.locator('#statusPill.pill.ok')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#setupBtn.conn-ok')).toBeVisible({ timeout: 10_000 });
 
     await page.locator('#setupBtn').click();
     await expect(page.locator('#setupModal')).toHaveClass(/open/);
@@ -213,5 +225,65 @@ test.describe('ADB Explorer E2E', () => {
     await page.locator('#setupCloseBtn').click();
     await expect(page.locator('#setupModal')).not.toHaveClass(/open/);
     expect(errors).toEqual([]);
+  });
+
+  test('filter expands on focus, recent folders update, gallery shows non-image files, and Logs tab renders', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('#setupBtn.conn-ok')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#fileTbody tr').first()).toBeVisible({ timeout: 10_000 });
+
+    // Compact filter expands on focus
+    const compactW = (await page.locator('#searchWrap').boundingBox()).width;
+    expect(compactW).toBeLessThanOrEqual(140);
+    await page.locator('#filterInput').focus();
+    await expect.poll(async () => (await page.locator('#searchWrap').boundingBox()).width).toBeGreaterThanOrEqual(200);
+    await page.locator('#filterInput').blur();
+
+    // Create a temp folder with a non-image .txt file and verify Recent + Gallery icon tile
+    const tmpDir = '_pw_gallery_non_img';
+    const tmpFile = 'readme_test.txt';
+    await page.locator('#newFolderBtn').click();
+    await page.locator('#mkdirNameInput').fill(tmpDir);
+    await page.locator('#mkdirSubmitBtn').click();
+
+    const dirRow = page.locator('#fileTbody tr', { hasText: tmpDir });
+    await expect(dirRow).toBeVisible({ timeout: 10_000 });
+    await dirRow.locator('.entry-link').click();
+    await expect(page.locator('#breadcrumbs')).toContainText(tmpDir);
+
+    // Recent folders should now list tmpDir
+    await expect(page.locator('#recentFolders')).toContainText(tmpDir);
+
+    // Upload a non-image file
+    await page.locator('#uploadFilesInput').setInputFiles({
+      name: tmpFile,
+      mimeType: 'text/plain',
+      buffer: Buffer.from('non-image gallery tile test'),
+    });
+    await expect(page.locator('#confirmModal')).toHaveClass(/open/);
+    await page.locator('#confirmOkBtn').click();
+    await expect(page.locator('#fileTbody tr', { hasText: tmpFile })).toBeVisible({ timeout: 15_000 });
+
+    // Switch to Gallery view: must show icon tile card, NOT an empty folder state
+    await page.locator('#viewGalleryBtn').click();
+    await expect(page.locator('.g-card .g-file-tile')).toHaveCount(1);
+    await expect(page.locator('.g-ext-badge')).toHaveText('TXT');
+    await expect(page.locator('#galleryView')).toContainText(tmpFile);
+    await page.locator('#viewListBtn').click();
+
+    // Logs tab renders cleanly
+    await page.locator('#tabLogsBtn').click();
+    await expect(page.locator('#logsView')).toBeVisible();
+    await expect(page.locator('#logsList .log-row').first()).toBeVisible({ timeout: 10_000 });
+    await page.locator('#tabFilesBtn').click();
+
+    // Clean up temp folder
+    await page.locator('#upBtn').click();
+    const cleanupRow = page.locator('#fileTbody tr', { hasText: tmpDir });
+    await expect(cleanupRow).toBeVisible({ timeout: 10_000 });
+    await cleanupRow.locator('button[aria-label="Delete"]').click();
+    await expect(page.locator('#confirmModal')).toHaveClass(/open/);
+    await page.locator('#confirmOkBtn').click();
+    await expect(cleanupRow).toHaveCount(0, { timeout: 10_000 });
   });
 });

@@ -15,13 +15,16 @@
     <div id="mainTabs" class="main-tabs" role="tablist" aria-label="Sections">
       <button id="tabFilesBtn" class="active" role="tab" aria-selected="true"></button>
       <button id="tabLargeFilesBtn" role="tab" aria-selected="false"></button>
+      <button id="tabLogsBtn" role="tab" aria-selected="false"></button>
     </div>
-    <div id="statusPill" class="pill warn clickable" role="button" tabindex="0" title="Click to open ADB Connection Wizard"><span class="dot"></span><span>Checking...</span></div>
     <div id="storageBox" class="storage-box" style="display:none;">
+      <svg id="storagePie" class="storage-pie" viewBox="0 0 36 36" aria-hidden="true">
+        <circle class="pie-track" cx="18" cy="18" r="15.9155"></circle>
+        <circle id="storagePieArc" class="pie-fill" cx="18" cy="18" r="15.9155" stroke-dasharray="0, 100"></circle>
+      </svg>
       <span id="storageText"></span>
-      <div class="bar"><span id="storageBar" style="width:0%"></span></div>
     </div>
-    <button id="setupBtn" class="sm" title="ADB Connection Setup Wizard"></button>
+    <button id="setupBtn" class="sm conn-btn conn-warn" title="ADB Connection Setup Wizard"></button>
     <button id="refreshBtn" title="Refresh device status and current folder"></button>
   </header>
 
@@ -33,10 +36,12 @@
         <button id="toggleSidebarBtn" class="ghost sm icon-only" title="Collapse sidebar"></button>
       </div>
       <div id="bookmarks" class="bookmarks"></div>
-      <div class="dest-box">
-        <div class="side-title dest-label" style="margin-left:0;">Local destination</div>
-        <input id="destDirInput" class="dest-input" type="text" placeholder="C:\...\downloads" />
-        <button id="openDestBtn" title="Open local destination folder"></button>
+      <div class="side-section recent-section">
+        <div class="side-head">
+          <div class="side-title">Recent</div>
+          <button id="clearRecentBtn" class="ghost sm icon-only recent-clear-btn" title="Clear recent folders"></button>
+        </div>
+        <div id="recentFolders" class="bookmarks"></div>
       </div>
     </aside>
 
@@ -89,6 +94,11 @@
                 Auto sizes
               </label>
             </div>
+          </div>
+          <div class="dest-inline" title="Local destination folder for ADB pull">
+            <span class="dest-inline-icon" id="destInlineIcon"></span>
+            <input id="destDirInput" class="dest-input" type="text" placeholder="Local destination..." />
+            <button id="openDestBtn" class="ghost sm icon-only" title="Open local destination folder"></button>
           </div>
         </div>
 
@@ -185,6 +195,28 @@
               <tr><td colspan="5" class="empty">Click Scan to find large files</td></tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <div id="logsView" class="view-pane">
+        <div class="logs-controls">
+          <select id="logLevelSelect" title="Filter by level">
+            <option value="all">All levels</option>
+            <option value="info">Info</option>
+            <option value="cmd">Command</option>
+            <option value="warn">Warning</option>
+            <option value="error">Error</option>
+          </select>
+          <input id="logFilterInput" type="search" placeholder="Filter logs..." />
+          <label class="check-label">
+            <input id="logAutoRefreshChk" type="checkbox" checked />
+            Auto refresh
+          </label>
+          <button id="logRefreshBtn" class="sm"></button>
+          <button id="logClearBtn" class="sm danger-ghost"></button>
+        </div>
+        <div class="logs-list-wrap">
+          <div id="logsList" class="logs-list"></div>
         </div>
       </div>
 
