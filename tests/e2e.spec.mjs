@@ -151,4 +151,37 @@ test.describe('ADB Explorer E2E', () => {
 
     await expect(row).toHaveCount(0, { timeout: 10_000 });
   });
+
+  test('uploads a file from PC to the device with confirmation and shows completed Upload job', async ({ page }) => {
+    const fileName = '_pw_uploaded_note.txt';
+    await page.goto('/');
+    await expect(page.locator('#fileTbody tr').first()).toBeVisible({ timeout: 10_000 });
+
+    await page.locator('#uploadMenuBtn').click();
+    await expect(page.locator('#uploadMenu')).toHaveClass(/open/);
+    await expect(page.locator('#uploadFilesBtn')).toBeVisible();
+    await expect(page.locator('#uploadFolderBtn')).toBeVisible();
+
+    await page.locator('#uploadFilesInput').setInputFiles({
+      name: fileName,
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Playwright E2E ADB upload verification'),
+    });
+
+    await expect(page.locator('#confirmModal')).toHaveClass(/open/);
+    await expect(page.locator('#confirmDetails')).toContainText(fileName);
+    await page.locator('#confirmOkBtn').click();
+
+    const uploadedRow = page.locator('#fileTbody tr', { hasText: fileName });
+    await expect(uploadedRow).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('#drawer')).not.toHaveClass(/hidden/);
+    await expect(page.locator('#jobsList .job-card').first()).toContainText('Upload');
+    await expect(page.locator('#jobsList .job-card').first()).toContainText('Done');
+
+    // Clean up uploaded test file via UI delete + confirmation
+    await uploadedRow.locator('button[aria-label="Delete"]').click();
+    await expect(page.locator('#confirmModal')).toHaveClass(/open/);
+    await page.locator('#confirmOkBtn').click();
+    await expect(uploadedRow).toHaveCount(0, { timeout: 10_000 });
+  });
 });

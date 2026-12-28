@@ -68,6 +68,15 @@
             <button id="viewGalleryBtn" title="Image gallery view"></button>
           </div>
           <button id="newFolderBtn" class="sm" title="Create a new folder in current location"></button>
+          <div id="uploadMenuWrap" class="dropdown">
+            <button id="uploadMenuBtn" class="sm" title="Upload files or folder from PC to device"></button>
+            <div id="uploadMenu" class="dropdown-menu">
+              <button id="uploadFilesBtn" class="menu-item" title="Select files from PC to upload"></button>
+              <button id="uploadFolderBtn" class="menu-item" title="Select an entire folder from PC to upload"></button>
+            </div>
+          </div>
+          <input id="uploadFilesInput" type="file" multiple hidden />
+          <input id="uploadFolderInput" type="file" webkitdirectory multiple hidden />
           <div id="sizesMenuWrap" class="dropdown">
             <button id="sizesMenuBtn" class="sm" title="Folder size options"></button>
             <div id="sizesMenu" class="dropdown-menu">
@@ -91,6 +100,7 @@
         </div>
 
         <div id="contentWrap" class="content-wrap">
+          <div id="uploadDropOverlay" class="upload-drop-overlay"></div>
           <table id="listTable">
             <colgroup>
               <col style="width:38px;" />
@@ -179,7 +189,7 @@
 
       <div id="drawer" class="drawer hidden">
         <div class="drawer-head">
-          <span>Transfer queue (ADB pull)</span>
+          <span>Transfer queue</span>
           <button id="closeDrawerBtn" class="ghost sm">Hide</button>
         </div>
         <div id="jobsList" class="jobs-list"></div>

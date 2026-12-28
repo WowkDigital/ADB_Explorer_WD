@@ -4,9 +4,90 @@ import { ADB } from './config.mjs';
 export const jobs = [];
 let nextJobId = 1;
 
-export function createPullJob(paths, destDir) {
-  const job = {
+function recordJob(job) {
+  jobs.unshift(job);
+  if (jobs.length > 20) jobs.length = 20;
+  return job;
+}
+
+export function findJob(jobId) {
+  if (!jobId) return null;
+  return jobs.find((j) => j.id === String(jobId)) || null;
+}
+
+export function createUploadJob(destDir, total) {
+  const safeTotal = Math.max(1, Number(total) || 1);
+  return recordJob({
     id: String(nextJobId++),
+    kind: 'push',
+    status: 'running',
+    destDir,
+    paths: [],
+    total: safeTotal,
+    completed: 0,
+    current: '',
+    lastLine: 'Starting upload...',
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    error: null,
+  });
+}
+
+export function finalizeUploadJob(job, errorMessage = null) {
+  if (!job) return;
+  if (errorMessage) {
+    job.status = 'error';
+    job.error = errorMessage;
+    job.current = '';
+    job.lastLine = errorMessage;
+    job.finishedAt = new Date().toISOString();
+    return;
+  }
+  if (job.status === 'running') {
+    job.status = 'done';
+    job.current = '';
+    job.finishedAt = new Date().toISOString();
+    job.lastLine = `Uploaded ${job.completed}/${job.total}`;
+  }
+}
+
+export function runAdbPushFile(localFilePath, remoteFilePath, onProgressLine) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(ADB, ['push', localFilePath, remoteFilePath], {
+      windowsHide: true,
+    });
+
+    let stderrBuf = '';
+    const handleChunk = (chunk, isErr) => {
+      const text = chunk.toString('utf8');
+      if (isErr) stderrBuf += text;
+      const lines = text
+        .split(/[\r\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (lines.length > 0 && onProgressLine) {
+        onProgressLine(lines[lines.length - 1]);
+      }
+    };
+
+    proc.stdout.on('data', (c) => handleChunk(c, false));
+    proc.stderr.on('data', (c) => handleChunk(c, true));
+    proc.on('error', reject);
+    proc.on('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        const msg = stderrBuf.trim() || `adb push exited with code ${code}`;
+        reject(new Error(msg));
+      }
+    });
+  });
+}
+
+export function createPullJob(paths, destDir) {
+  const job = recordJob({
+    id: String(nextJobId++),
+    kind: 'pull',
     status: 'running',
     destDir,
     paths,
@@ -17,9 +98,7 @@ export function createPullJob(paths, destDir) {
     startedAt: new Date().toISOString(),
     finishedAt: null,
     error: null,
-  };
-  jobs.unshift(job);
-  if (jobs.length > 20) jobs.length = 20;
+  });
   runPullJob(job);
   return job;
 }

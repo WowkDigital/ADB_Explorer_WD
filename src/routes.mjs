@@ -7,7 +7,9 @@ import {
   DIR_CACHE_TTL_MS,
   MAX_JSON_BODY_BYTES,
   MAX_TEXT_PREVIEW_BYTES,
+  MAX_UPLOAD_FILE_BYTES,
   THUMB_CACHE_DIR,
+  UPLOAD_STAGING_DIR,
 } from './config.mjs';
 import {
   APP_SECURITY_HEADERS,
@@ -16,6 +18,7 @@ import {
   assertWritableRemoteTarget,
   hasControlChars,
   normalizeRemotePath,
+  resolveRemoteUploadTarget,
   validateLocalOpenFolder,
   validateLocalPullDest,
 } from './security.mjs';
@@ -41,7 +44,14 @@ import {
   streamRemoteFile,
 } from './adb.mjs';
 import { streamCachedWebp, thumbPool } from './thumbs.mjs';
-import { createPullJob, jobs } from './jobs.mjs';
+import {
+  createPullJob,
+  createUploadJob,
+  finalizeUploadJob,
+  findJob,
+  jobs,
+  runAdbPushFile,
+} from './jobs.mjs';
 
 export function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -74,6 +84,48 @@ function readJsonBody(req) {
       }
     });
     req.on('error', reject);
+  });
+}
+
+function streamRequestToStagingFile(req, stagingPath, maxBytes, onProgressBytes) {
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(stagingPath, { flags: 'wx' });
+    let totalBytes = 0;
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      out.destroy();
+      reject(err);
+    };
+
+    req.on('aborted', () => fail(new HttpError(499, 'Client aborted upload')));
+    req.on('error', fail);
+    out.on('error', fail);
+
+    req.on('data', (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        req.destroy();
+        fail(new HttpError(413, 'Uploaded file exceeds maximum allowed size'));
+        return;
+      }
+      if (onProgressBytes) onProgressBytes(totalBytes);
+      if (!out.write(chunk)) {
+        req.pause();
+        out.once('drain', () => req.resume());
+      }
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      out.end(() => {
+        if (settled) return;
+        settled = true;
+        resolve(totalBytes);
+      });
+    });
   });
 }
 
@@ -493,6 +545,105 @@ export async function handleApiRoute(req, res, url) {
     if (!rawPath) throw new HttpError(400, 'Missing path parameter');
     const filePath = normalizeRemotePath(rawPath);
     streamRemoteFile(req, res, filePath, { asDownload: true, sendJson });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/upload/init') {
+    const body = await readJsonBody(req);
+    const destDir = normalizeRemotePath(body.destDir || '/sdcard');
+    assertAllowedRemoteContainer(destDir, 'upload into');
+    const total = Math.max(1, Math.min(50_000, Number(body.total) || 1));
+    const job = createUploadJob(destDir, total);
+    sendJson(res, 200, { jobId: job.id });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/upload/finish') {
+    const body = await readJsonBody(req);
+    const job = findJob(body.jobId);
+    if (!job || job.kind !== 'push') {
+      throw new HttpError(404, 'Upload job not found');
+    }
+    finalizeUploadJob(job, body.error ? String(body.error) : null);
+    sendJson(res, 200, { ok: true, status: job.status });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/upload') {
+    const rawDestDir = url.searchParams.get('destDir') || '/sdcard';
+    const rawRelPath = url.searchParams.get('relPath') || '';
+    const jobIdParam = url.searchParams.get('jobId') || '';
+
+    const { destDir, remoteFilePath } = resolveRemoteUploadTarget(rawDestDir, rawRelPath);
+    const remoteParentDir = path.posix.dirname(remoteFilePath);
+
+    let job = findJob(jobIdParam);
+    const autoCreatedJob = !job;
+    if (!job) {
+      job = createUploadJob(destDir, 1);
+    }
+
+    const stagingPath = path.join(UPLOAD_STAGING_DIR, `${crypto.randomUUID()}.part`);
+
+    try {
+      job.current = remoteFilePath;
+      job.lastLine = 'Receiving upload stream...';
+
+      const bytesWritten = await streamRequestToStagingFile(
+        req,
+        stagingPath,
+        MAX_UPLOAD_FILE_BYTES,
+        (bytes) => {
+          job.lastLine = `Receiving (${formatBytes(bytes)})...`;
+        }
+      );
+
+      // Ensure remote target is not an existing directory and create parent subfolders
+      try {
+        await execAdb([
+          'shell',
+          `if [ -d ${shQuote(remoteFilePath)} ]; then exit 21; fi; mkdir -p -- ${shQuote(remoteParentDir)}`,
+        ]);
+      } catch (err) {
+        if (err && err.code === 21) {
+          throw new HttpError(
+            400,
+            `Cannot overwrite an existing folder with a file: ${remoteFilePath}`
+          );
+        }
+        throw err;
+      }
+
+      job.lastLine = `Pushing over ADB (${formatBytes(bytesWritten)})...`;
+      await runAdbPushFile(stagingPath, remoteFilePath, (line) => {
+        job.lastLine = line;
+      });
+
+      job.paths.push(remoteFilePath);
+      job.completed += 1;
+      if (autoCreatedJob || job.completed >= job.total) {
+        finalizeUploadJob(job, null);
+      }
+
+      invalidateDirCache(destDir);
+      invalidateDirCache(remoteParentDir);
+      invalidateFolderSizeTree(destDir);
+      invalidateFolderSizeTree(remoteParentDir);
+
+      sendJson(res, 200, {
+        ok: true,
+        jobId: job.id,
+        path: remoteFilePath,
+        bytes: bytesWritten,
+      });
+    } catch (err) {
+      if (autoCreatedJob) {
+        finalizeUploadJob(job, err.message || 'Upload failed');
+      }
+      throw err;
+    } finally {
+      fs.rmSync(stagingPath, { force: true });
+    }
     return true;
   }
 

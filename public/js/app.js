@@ -6,7 +6,12 @@ import {
   initSidebarAndConfirmControls,
   setMobileSidebarOpen,
 } from './ui.js';
-import { openFolder, pollJobs } from './jobs-drawer.js';
+import { openFolder, pollJobs, registerOpenRemoteFolderHandler } from './jobs-drawer.js';
+import {
+  closeUploadMenu,
+  initUploadEvents,
+  registerUploadCompleteHandler,
+} from './upload.js';
 import {
   closeMkdirModal,
   closeMoveModal,
@@ -39,6 +44,9 @@ function hydrateStaticIcons() {
   $('openDestBtn').innerHTML = `${icon('folder-open', 14)}<span class="bm-label">Open folder</span>`;
   $('upBtn').innerHTML = `${icon('arrow-up', 14)}<span>Up</span>`;
   $('newFolderBtn').innerHTML = `${icon('folder-plus', 14)}<span>New folder</span>`;
+  $('uploadMenuBtn').innerHTML = `${icon('upload', 14)}<span>Upload</span>${icon('chevron-down', 13)}`;
+  $('uploadFilesBtn').innerHTML = `${icon('upload', 14)}<span>Upload files</span>`;
+  $('uploadFolderBtn').innerHTML = `${icon('folder-up', 14)}<span>Upload folder</span>`;
   $('searchWrap').insertAdjacentHTML('afterbegin', icon('search', 14));
   $('sortDirBtn').innerHTML = icon('arrow-up-narrow-wide', 15);
   $('viewListBtn').innerHTML = `${icon('list', 14)}<span>List</span>`;
@@ -92,19 +100,26 @@ hydrateStaticIcons();
 initSidebarAndConfirmControls();
 initColumnResizers();
 initModalEvents();
+initUploadEvents();
 initFilesViewEvents();
 initLargeFilesEvents();
 
 registerTabSwitchCallback(switchMainTab);
 registerLargeFilesTabSwitch(switchMainTab);
-registerFsChangeHandler(async ({ refreshBookmarks = false, skipReloadDir = false } = {}) => {
+registerOpenRemoteFolderHandler((remoteDir) => {
+  switchMainTab('files');
+  loadDir(remoteDir || '/sdcard', true);
+});
+const refreshAfterFsChange = async ({ refreshBookmarks = false, skipReloadDir = false } = {}) => {
   if (refreshBookmarks) {
     await loadSidebarBookmarks(true);
   }
   if (!skipReloadDir) {
     await loadDir(state.currentPath, true);
   }
-});
+};
+registerFsChangeHandler(refreshAfterFsChange);
+registerUploadCompleteHandler(refreshAfterFsChange);
 
 $('tabFilesBtn').onclick = () => switchMainTab('files');
 $('tabLargeFilesBtn').onclick = () => switchMainTab('large-files');
@@ -123,6 +138,7 @@ $('closeDrawerBtn').onclick = () => {
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if ($('uploadMenu').classList.contains('open')) return closeUploadMenu();
     if ($('sizesMenu').classList.contains('open')) return closeSizesMenu();
     if ($('sidebar').classList.contains('mobile-open')) return setMobileSidebarOpen(false);
     if ($('confirmModal').classList.contains('open')) return closeConfirm(false);

@@ -72,8 +72,15 @@ export function verifyRequestSecurity(req) {
 
   const method = (req.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
+    const reqPathname = String(req.url || '/').split('?')[0];
     const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
-    if (!contentType.startsWith('application/json')) {
+    const isBinaryUpload = reqPathname === '/api/upload';
+
+    if (isBinaryUpload) {
+      if (!contentType.startsWith('application/octet-stream')) {
+        throw new HttpError(415, 'Content-Type must be application/octet-stream');
+      }
+    } else if (!contentType.startsWith('application/json')) {
       throw new HttpError(415, 'Content-Type must be application/json');
     }
 
@@ -137,7 +144,6 @@ export function isWritableRemoteTarget(normPath) {
   }
   if (normPath.startsWith('/storage/')) {
     const parts = normPath.split('/').filter(Boolean);
-    // e.g. /storage/XXXX-XXXX/item -> ['storage', 'XXXX-XXXX', 'item']
     if (parts.length >= 3 && parts[1] !== 'emulated' && parts[1] !== 'self') {
       return true;
     }
@@ -176,6 +182,41 @@ export function assertAllowedRemoteContainer(normPath, action = 'write into') {
       `Refusing to ${action} path outside user storage: ${normPath}`
     );
   }
+}
+
+export function resolveRemoteUploadTarget(rawDestDir, rawRelPath) {
+  const destDir = normalizeRemotePath(rawDestDir || '/sdcard');
+  assertAllowedRemoteContainer(destDir, 'upload into');
+
+  if (typeof rawRelPath !== 'string' || !rawRelPath.trim() || hasControlChars(rawRelPath)) {
+    throw new HttpError(400, 'Invalid relative upload path');
+  }
+
+  const normalizedRel = rawRelPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!normalizedRel) {
+    throw new HttpError(400, 'Invalid relative upload path');
+  }
+
+  const segments = normalizedRel.split('/');
+  if (segments.length === 0 || segments.length > 32) {
+    throw new HttpError(400, 'Invalid relative upload path depth');
+  }
+
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || seg.length > 255) {
+      throw new HttpError(400, 'Invalid segment in relative upload path');
+    }
+  }
+
+  const cleanRel = segments.join('/');
+  const remoteFilePath = normalizeRemotePath(`${destDir}/${cleanRel}`);
+  const expectedPrefix = destDir === '/' ? '/' : `${destDir}/`;
+  if (!remoteFilePath.startsWith(expectedPrefix)) {
+    throw new HttpError(400, 'Upload target escapes destination folder');
+  }
+  assertWritableRemoteTarget(remoteFilePath, 'upload');
+
+  return { destDir, cleanRel, remoteFilePath };
 }
 
 function assertSafeLocalString(raw) {
@@ -245,7 +286,6 @@ export function validateLocalPullDest(rawInput) {
   const resolvedDefault = path.resolve(DEFAULT_DEST);
   const resolvedRoot = path.resolve(ROOT_DIR);
 
-  // Prevent overwriting application source code (only allow downloads/ inside ROOT_DIR)
   if (isSameOrInside(resolved, resolvedRoot) && !isSameOrInside(resolved, resolvedDefault)) {
     throw new HttpError(
       400,

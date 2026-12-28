@@ -4,6 +4,11 @@ import { apiGet, apiPost, escapeHtml, formatPathsPreview } from './api.js';
 import { confirmAction, showToast } from './ui.js';
 
 const SAFE_JOB_STATUSES = new Set(['running', 'done', 'error']);
+let openRemoteFolderHandler = () => {};
+
+export function registerOpenRemoteFolderHandler(fn) {
+  openRemoteFolderHandler = fn;
+}
 
 export async function startPull(paths) {
   if (!paths || paths.length === 0) return;
@@ -70,9 +75,11 @@ export function renderJobs(jobs) {
   for (const job of jobs) {
     const card = document.createElement('div');
     card.className = 'job-card';
+    const isPush = job.kind === 'push';
+    const kindLabel = isPush ? 'Upload' : 'Pull';
     const statusClass = SAFE_JOB_STATUSES.has(job.status) ? job.status : 'error';
     const statusLabel =
-      statusClass === 'running' ? 'Copying...' :
+      statusClass === 'running' ? (isPush ? 'Uploading...' : 'Copying...') :
       statusClass === 'done' ? 'Done' : 'Error';
 
     const top = document.createElement('div');
@@ -80,14 +87,17 @@ export function renderJobs(jobs) {
     const left = document.createElement('div');
     const completed = Number(job.completed) || 0;
     const total = Number(job.total) || 0;
-    left.innerHTML = `<span class="job-status ${statusClass}">${statusLabel}</span> <strong>${completed}/${total}</strong> -&gt; <span style="font-family:var(--mono);color:var(--muted)">${escapeHtml(job.destDir || '')}</span>`;
+    left.innerHTML = `<span class="job-kind">${kindLabel}</span> <span class="job-status ${statusClass}">${statusLabel}</span> <strong>${completed}/${total}</strong> -&gt; <span style="font-family:var(--mono);color:var(--muted)">${escapeHtml(job.destDir || '')}</span>`;
     top.appendChild(left);
 
     if (statusClass === 'done') {
       const openBtn = document.createElement('button');
       openBtn.className = 'sm';
       openBtn.innerHTML = `${icon('folder-open', 13)}<span>Open folder</span>`;
-      openBtn.onclick = () => openFolder(job.destDir);
+      openBtn.onclick = () => {
+        if (isPush) openRemoteFolderHandler(job.destDir);
+        else openFolder(job.destDir);
+      };
       top.appendChild(openBtn);
     }
 

@@ -3,6 +3,12 @@ import { $, TEXT_PREVIEW_MAX_BYTES, state } from './state.js';
 import { apiGet, apiPost, escapeHtml, formatBytes, formatPathsPreview } from './api.js';
 import { confirmAction, showToast } from './ui.js';
 import { startPull } from './jobs-drawer.js';
+import {
+  extractDroppedFiles,
+  hideUploadDropOverlay,
+  isExternalFileDrag,
+  uploadFileEntries,
+} from './upload.js';
 
 let fsChangeHandler = async () => {};
 
@@ -30,6 +36,14 @@ export function attachDragSource(el, entryPath) {
 
 export function attachDropTarget(el, destDir) {
   el.addEventListener('dragover', (ev) => {
+    if (isExternalFileDrag(ev)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.dataTransfer.dropEffect = 'copy';
+      hideUploadDropOverlay();
+      el.classList.add('drop-target');
+      return;
+    }
     if (state.draggingPaths.length === 0) return;
     if (state.draggingPaths.some((p) => p === destDir || destDir.startsWith(`${p}/`))) return;
     ev.preventDefault();
@@ -40,6 +54,17 @@ export function attachDropTarget(el, destDir) {
     el.classList.remove('drop-target');
   });
   el.addEventListener('drop', async (ev) => {
+    if (isExternalFileDrag(ev)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      el.classList.remove('drop-target');
+      hideUploadDropOverlay();
+      const items = await extractDroppedFiles(ev.dataTransfer);
+      if (items.length > 0) {
+        await uploadFileEntries(items, destDir);
+      }
+      return;
+    }
     ev.preventDefault();
     el.classList.remove('drop-target');
     const paths = state.draggingPaths.slice();

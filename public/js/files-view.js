@@ -753,6 +753,8 @@ export function initFilesViewEvents() {
 
   $('sizesMenuBtn').onclick = (ev) => {
     ev.stopPropagation();
+    const uploadMenu = $('uploadMenu');
+    if (uploadMenu) uploadMenu.classList.remove('open');
     $('sizesMenu').classList.toggle('open');
   };
   document.addEventListener('click', (ev) => {

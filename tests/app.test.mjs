@@ -119,6 +119,9 @@ test('GET / and modular frontend assets serve English UI, Lucide icons, security
   assert.equal(html.includes('id="colItems"'), true);
   assert.equal(html.includes('id="autoSizesChk"'), true);
   assert.equal(html.includes('id="sizesMenuBtn"'), true);
+  assert.equal(html.includes('id="uploadMenuBtn"'), true);
+  assert.equal(html.includes('id="uploadFilesInput"'), true);
+  assert.equal(html.includes('id="uploadFolderInput"'), true);
   assert.equal(html.includes('id="tabFilesBtn"'), true);
   assert.equal(html.includes('id="tabLargeFilesBtn"'), true);
   assert.equal(html.includes('id="largeFilesView"'), true);
@@ -439,6 +442,102 @@ test('POST /api/delete blocks protected paths, .. traversal, symlink aliases, an
 
   const list = await fetch(`${BASE}/api/list?path=/sdcard&nocache=1`).then((r) => r.json());
   assert.equal(list.entries.some((e) => e.name === tmpName), false);
+});
+
+test('POST /api/upload streams files and nested folders via ADB push and blocks traversal/unsafe targets', async () => {
+  const token = await getCsrfToken();
+  const tmpDir = '/sdcard/_adb_upload_api_test';
+
+  // 1. Missing CSRF on binary upload -> 403
+  const noCsrf = await fetch(
+    `${BASE}/api/upload?destDir=${encodeURIComponent(tmpDir)}&relPath=a.txt`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: 'payload',
+    }
+  );
+  assert.equal(noCsrf.status, 403);
+
+  // 2. Wrong Content-Type (CORS simple text/plain) -> 415
+  const wrongCt = await fetch(
+    `${BASE}/api/upload?destDir=${encodeURIComponent(tmpDir)}&relPath=a.txt`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain',
+        'X-CSRF-Token': token,
+      },
+      body: 'payload',
+    }
+  );
+  assert.equal(wrongCt.status, 415);
+
+  // 3. Path traversal and system partition targets -> 400
+  for (const [destDir, relPath] of [
+    [tmpDir, '../../evil.txt'],
+    [tmpDir, '../_escaped.txt'],
+    ['/system', 'evil.so'],
+    [tmpDir, 'bad\u0000name.txt'],
+  ]) {
+    const badRes = await fetch(
+      `${BASE}/api/upload?destDir=${encodeURIComponent(destDir)}&relPath=${encodeURIComponent(relPath)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-CSRF-Token': token,
+        },
+        body: 'blocked',
+      }
+    );
+    assert.equal(badRes.status, 400, `Expected 400 for dest=${destDir}, rel=${relPath}`);
+  }
+
+  // 4. Valid batch upload with nested subfolder creation + folder collision check
+  try {
+    const initRes = await postJson('/api/upload/init', { destDir: tmpDir, total: 1 });
+    assert.equal(initRes.status, 200);
+    const { jobId } = await initRes.json();
+    assert.ok(jobId);
+
+    const payload = 'Uploaded from modular ADB Explorer test suite!';
+    const upRes = await fetch(
+      `${BASE}/api/upload?destDir=${encodeURIComponent(tmpDir)}&relPath=${encodeURIComponent('nested/hello upload.txt')}&jobId=${encodeURIComponent(jobId)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-CSRF-Token': token,
+        },
+        body: payload,
+      }
+    );
+    assert.equal(upRes.status, 200);
+    const upJson = await upRes.json();
+    assert.equal(upJson.ok, true);
+    assert.equal(upJson.path, `${tmpDir}/nested/hello upload.txt`);
+    assert.equal(upJson.bytes, Buffer.byteLength(payload));
+
+    const onDevice = await adbShell(`cat -- '${tmpDir}/nested/hello upload.txt'`);
+    assert.equal(onDevice, payload);
+
+    // Attempting to overwrite the existing 'nested' directory with a file must return 400
+    const dirCollision = await fetch(
+      `${BASE}/api/upload?destDir=${encodeURIComponent(tmpDir)}&relPath=nested`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-CSRF-Token': token,
+        },
+        body: 'cannot-overwrite-folder',
+      }
+    );
+    assert.equal(dirCollision.status, 400);
+  } finally {
+    await adbShell(`rm -rf -- '${tmpDir}'`).catch(() => {});
+  }
 });
 
 test('GET /api/large-files returns files sorted descending by size', async () => {
