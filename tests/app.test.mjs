@@ -2,8 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:4321';
 
 function resolveAdb() {
@@ -22,23 +27,93 @@ function resolveAdb() {
 
 function adbShell(cmd) {
   return new Promise((resolve, reject) => {
-    execFile(resolveAdb(), ['shell', cmd], { encoding: 'utf8', windowsHide: true }, (err, stdout, stderr) => {
-      if (err) {
-        err.stderr = stderr;
-        return reject(err);
+    execFile(
+      resolveAdb(),
+      ['shell', cmd],
+      { encoding: 'utf8', windowsHide: true },
+      (err, stdout, stderr) => {
+        if (err) {
+          err.stderr = stderr;
+          return reject(err);
+        }
+        resolve(stdout.trim());
       }
-      resolve(stdout.trim());
-    });
+    );
   });
 }
 
-test('GET / returns English UI with Lucide icons, zero emojis, mobile drawer, spacer column, and New folder in toolbar', async () => {
+let cachedCsrf = null;
+async function getCsrfToken() {
+  if (cachedCsrf) return cachedCsrf;
+  const res = await fetch(`${BASE}/`);
+  const html = await res.text();
+  const match = html.match(/<meta\s+name="csrf-token"\s+content="([0-9a-f]{64})"/i);
+  assert.ok(match, 'Expected 64-char hex CSRF token meta tag in index.html');
+  cachedCsrf = match[1];
+  return cachedCsrf;
+}
+
+async function postJson(pathname, body, overrideHeaders = {}) {
+  const token = await getCsrfToken();
+  return fetch(`${BASE}${pathname}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': token,
+      ...overrideHeaders,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+function rawHttpRequest(pathname, { method = 'GET', headers = {}, body = '' } = {}) {
+  const parsed = new URL(BASE);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port,
+        path: pathname,
+        method,
+        headers,
+      },
+      (res) => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => {
+          data += c;
+        });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      }
+    );
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function collectFiles(dir) {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...collectFiles(full));
+    else out.push(full);
+  }
+  return out;
+}
+
+test('GET / and modular frontend assets serve English UI, Lucide icons, security headers, and zero emojis', async () => {
   const res = await fetch(`${BASE}/`);
   assert.equal(res.status, 200);
-  const html = await res.text();
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(res.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
 
+  const html = await res.text();
   assert.match(html, /<html lang="en">/);
-  assert.equal(html.includes('LUCIDE_PATHS'), true);
+  assert.equal(html.includes('{{CSRF_TOKEN}}'), false, 'CSRF placeholder must be replaced');
+  assert.match(html, /<meta name="csrf-token" content="[0-9a-f]{64}" \/>/);
   assert.equal(html.includes('id="mobileMenuBtn"'), true);
   assert.equal(html.includes('id="colSpacer"'), true);
   assert.equal(html.includes('id="colItems"'), true);
@@ -47,33 +122,172 @@ test('GET / returns English UI with Lucide icons, zero emojis, mobile drawer, sp
   assert.equal(html.includes('id="tabFilesBtn"'), true);
   assert.equal(html.includes('id="tabLargeFilesBtn"'), true);
   assert.equal(html.includes('id="largeFilesView"'), true);
-  assert.equal(html.includes('id="largeFilesModal"'), false, 'Large files should be a dedicated tab, not a modal');
-  assert.match(html, /\.selection-bar\s*\{[^}]*position:\s*fixed/);
+  assert.equal(html.includes('id="largeFilesModal"'), false);
   assert.equal(html.includes('id="deleteSelectedBtn"'), true);
   assert.equal(html.includes('id="dirItemCount"'), true);
   assert.equal(html.includes('data-sort="name"'), true);
   assert.equal(html.includes('data-sort="items"'), true);
   assert.equal(html.includes('data-sort="size"'), true);
   assert.equal(html.includes('data-sort="mtime"'), true);
-  assert.equal(html.includes('empty-badge'), false, 'Should not contain Empty badge class');
-  assert.ok(html.indexOf('id="colSpacer"') < html.indexOf('id="colActions"'), 'Actions column should come after colSpacer');
-  assert.equal(html.includes('appearance: none'), true);
+  assert.ok(html.indexOf('id="colSpacer"') < html.indexOf('id="colActions"'));
 
-  // Confirm #newFolderBtn lives inside .controls-bar (after controls-bar open tag and before selectionBar)
   const controlsStart = html.indexOf('<div class="controls-bar">');
   const selectionStart = html.indexOf('<div id="selectionBar"');
   const newFolderPos = html.indexOf('id="newFolderBtn"');
-  assert.ok(controlsStart !== -1 && selectionStart !== -1 && newFolderPos !== -1);
-  assert.ok(newFolderPos > controlsStart && newFolderPos < selectionStart, '#newFolderBtn should be inside .controls-bar');
+  assert.ok(newFolderPos > controlsStart && newFolderPos < selectionStart);
 
-  // Ensure zero emojis
-  const emojiMatches = html.match(/[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/g) || [];
-  assert.equal(emojiMatches.length, 0, `Unexpected emojis found: ${emojiMatches.join(' ')}`);
+  // Verify modular CSS & ESM JS assets load cleanly
+  const cssRes = await fetch(`${BASE}/css/styles.css`);
+  assert.equal(cssRes.status, 200);
+  const css = await cssRes.text();
+  assert.match(css, /\.selection-bar\s*\{[^}]*position:\s*fixed/);
+  assert.equal(css.includes('appearance: none'), true);
 
-  // Ensure no leftover Polish UI strings
-  const polishTerms = ['Odśwież', 'Zgraj', 'Przenieś', 'Nowy folder', 'Ukryte pliki', 'Rozmiar folderu', 'Otwórz folder', 'Pamięć główna'];
-  const foundPolish = polishTerms.filter((t) => html.includes(t));
-  assert.deepEqual(foundPolish, [], `Unexpected Polish terms found: ${foundPolish.join(', ')}`);
+  const iconsRes = await fetch(`${BASE}/js/icons.js`);
+  assert.equal(iconsRes.status, 200);
+  const iconsJs = await iconsRes.text();
+  assert.equal(iconsJs.includes('LUCIDE_PATHS'), true);
+
+  // Verify static file path traversal is blocked
+  const traversal = await rawHttpRequest('/..%2fserver.mjs', {
+    headers: { Host: '127.0.0.1:4321' },
+  });
+  assert.equal(traversal.status, 404);
+
+  // Verify zero emojis and zero Polish UI terms across all public/ and src/ files
+  const allCodeFiles = [
+    path.join(ROOT_DIR, 'server.mjs'),
+    ...collectFiles(path.join(ROOT_DIR, 'src')),
+    ...collectFiles(path.join(ROOT_DIR, 'public')),
+  ];
+  const polishTerms = [
+    'Odśwież',
+    'Zgraj',
+    'Przenieś',
+    'Nowy folder',
+    'Ukryte pliki',
+    'Rozmiar folderu',
+    'Otwórz folder',
+    'Pamięć główna',
+  ];
+  for (const file of allCodeFiles) {
+    const content = fs.readFileSync(file, 'utf8');
+    const emojiMatches = content.match(/[\u2600-\u27BF]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/g) || [];
+    assert.equal(emojiMatches.length, 0, `Unexpected emojis in ${file}: ${emojiMatches.join(' ')}`);
+    const foundPolish = polishTerms.filter((t) => content.includes(t));
+    assert.deepEqual(foundPolish, [], `Unexpected Polish terms in ${file}: ${foundPolish.join(', ')}`);
+  }
+});
+
+test('Security: DNS rebinding, cross-site Origin/Sec-Fetch-Site, and CSRF attacks are blocked', async () => {
+  // 1. DNS rebinding via spoofed Host header
+  const spoofedHost = await rawHttpRequest('/api/status', {
+    headers: { Host: 'evil.attacker.example' },
+  });
+  assert.equal(spoofedHost.status, 403);
+
+  // 2. Cross-site Sec-Fetch-Site header
+  const crossSiteFetch = await fetch(`${BASE}/api/list?path=/sdcard`, {
+    headers: { 'Sec-Fetch-Site': 'cross-site' },
+  });
+  assert.equal(crossSiteFetch.status, 403);
+
+  // 3. Cross-origin Origin header
+  const foreignOrigin = await fetch(`${BASE}/api/status`, {
+    headers: { Origin: 'https://evil.attacker.example' },
+  });
+  assert.equal(foreignOrigin.status, 403);
+
+  // 4. POST with text/plain Content-Type (simple CORS drive-by request)
+  const token = await getCsrfToken();
+  const textPlainPost = await fetch(`${BASE}/api/mkdir`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/plain',
+      'X-CSRF-Token': token,
+    },
+    body: JSON.stringify({ parentPath: '/sdcard', name: '_should_not_exist' }),
+  });
+  assert.equal(textPlainPost.status, 415);
+
+  // 5. POST without CSRF token or with invalid CSRF token
+  const missingCsrf = await fetch(`${BASE}/api/mkdir`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ parentPath: '/sdcard', name: '_should_not_exist' }),
+  });
+  assert.equal(missingCsrf.status, 403);
+
+  const wrongCsrf = await fetch(`${BASE}/api/mkdir`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': '0'.repeat(64),
+    },
+    body: JSON.stringify({ parentPath: '/sdcard', name: '_should_not_exist' }),
+  });
+  assert.equal(wrongCsrf.status, 403);
+});
+
+test('Security: local path validation blocks file execution in explorer, UNC shares, and system/app folders', async () => {
+  // /api/open-folder must reject files (which explorer.exe would execute!), UNC paths, and CLI flags
+  const serverFile = path.join(ROOT_DIR, 'server.mjs');
+  for (const unsafeOpenPath of [
+    serverFile,
+    '\\\\attacker.example\\share',
+    '/select,C:\\Windows\\explorer.exe',
+  ]) {
+    const res = await postJson('/api/open-folder', { path: unsafeOpenPath });
+    assert.equal(res.status, 400, `Expected 400 for unsafe open-folder path: ${unsafeOpenPath}`);
+  }
+
+  // /api/pull must reject app source dir, Windows system dirs, UNC paths, and existing files
+  for (const unsafeDest of [
+    ROOT_DIR,
+    path.join(ROOT_DIR, 'src'),
+    'C:\\Windows\\Temp',
+    '\\\\attacker.example\\drop',
+    serverFile,
+  ]) {
+    const res = await postJson('/api/pull', {
+      paths: ['/sdcard/Alarms'],
+      destDir: unsafeDest,
+    });
+    assert.equal(res.status, 400, `Expected 400 for unsafe pull destDir: ${unsafeDest}`);
+  }
+});
+
+test('Security: sandboxed headers on /api/preview (SVG XSS mitigation, XML plain-text, and maxBytes truncation)', async () => {
+  const tmpDir = '/sdcard/_adb_sec_preview_tmp';
+  await adbShell(
+    `mkdir -p -- '${tmpDir}' && ` +
+      `printf '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' > '${tmpDir}/xss.svg' && ` +
+      `printf '<?xml version="1.0"?><note>safe</note>' > '${tmpDir}/doc.xml' && ` +
+      `head -c 3000 /dev/zero | tr '\\0' 'A' > '${tmpDir}/big.txt'`
+  );
+
+  try {
+    const svgRes = await fetch(`${BASE}/api/preview?path=${encodeURIComponent(`${tmpDir}/xss.svg`)}`);
+    assert.equal(svgRes.status, 200);
+    assert.equal(svgRes.headers.get('x-content-type-options'), 'nosniff');
+    const svgCsp = svgRes.headers.get('content-security-policy') || '';
+    assert.match(svgCsp, /sandbox/);
+    assert.match(svgCsp, /default-src 'none'/);
+
+    const xmlRes = await fetch(`${BASE}/api/preview?path=${encodeURIComponent(`${tmpDir}/doc.xml`)}`);
+    assert.equal(xmlRes.status, 200);
+    assert.match(xmlRes.headers.get('content-type') || '', /^text\/plain/);
+
+    const truncRes = await fetch(
+      `${BASE}/api/preview?path=${encodeURIComponent(`${tmpDir}/big.txt`)}&maxBytes=1024`
+    );
+    assert.equal(truncRes.status, 200);
+    assert.equal(truncRes.headers.get('x-preview-truncated'), '1');
+    const truncText = await truncRes.text();
+    assert.equal(truncText.length, 1024);
+  } finally {
+    await adbShell(`rm -rf -- '${tmpDir}'`).catch(() => {});
+  }
 });
 
 test('GET /api/status reports connected Android device and storage', async () => {
@@ -99,16 +313,15 @@ test('GET /api/list caches /sdcard directory and respects nocache=1', async () =
   assert.equal(third.cached, false);
 });
 
-test('POST /api/mkdir and POST /api/move validate inputs, move folders, and clean up', async () => {
-  const badNames = ['', '..', '.', 'a/b', 'a\\b'];
+test('POST /api/mkdir and POST /api/move validate inputs, block traversal/system dirs, and move folders cleanly', async () => {
+  const badNames = ['', '..', '.', 'a/b', 'a\\b', 'bad\u0000name'];
   for (const name of badNames) {
-    const r = await fetch(`${BASE}/api/mkdir`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ parentPath: '/sdcard', name }),
-    });
+    const r = await postJson('/api/mkdir', { parentPath: '/sdcard', name });
     assert.equal(r.status, 400, `Expected 400 for invalid folder name "${name}"`);
   }
+
+  const sysMkdir = await postJson('/api/mkdir', { parentPath: '/system', name: 'nope' });
+  assert.equal(sysMkdir.status, 400);
 
   const tmpRoot = '/sdcard/_adb_test_suite_root';
   const tmpSub = `${tmpRoot}/sub`;
@@ -120,54 +333,37 @@ test('POST /api/mkdir and POST /api/move validate inputs, move folders, and clea
       [tmpRoot, 'sub'],
       ['/sdcard', '_adb_test_suite_src'],
     ]) {
-      const r = await fetch(`${BASE}/api/mkdir`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ parentPath, name }),
-      });
+      const r = await postJson('/api/mkdir', { parentPath, name });
       assert.equal(r.status, 200);
     }
 
-    // Moving a folder into itself must fail with 400
-    const selfMove = await fetch(`${BASE}/api/move`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sources: [tmpRoot], destDir: tmpSub }),
-    });
+    const selfMove = await postJson('/api/move', { sources: [tmpRoot], destDir: tmpSub });
     assert.equal(selfMove.status, 400);
 
-    // Valid move
-    const moveRes = await fetch(`${BASE}/api/move`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sources: [tmpSrc], destDir: tmpSub }),
-    });
+    const sysMove = await postJson('/api/move', { sources: [tmpSrc], destDir: '/system' });
+    assert.equal(sysMove.status, 400);
+
+    const moveRes = await postJson('/api/move', { sources: [tmpSrc], destDir: tmpSub });
     assert.equal(moveRes.status, 200);
     const moveJson = await moveRes.json();
     assert.equal(moveJson.moved, 1);
 
-    const subList = await fetch(`${BASE}/api/list?path=${encodeURIComponent(tmpSub)}&nocache=1`).then((r) => r.json());
+    const subList = await fetch(
+      `${BASE}/api/list?path=${encodeURIComponent(tmpSub)}&nocache=1`
+    ).then((r) => r.json());
     assert.ok(subList.entries.some((e) => e.name === '_adb_test_suite_src'));
   } finally {
-    await adbShell(`rm -rf '${tmpRoot}' '${tmpSrc}'`).catch(() => {});
+    await adbShell(`rm -rf -- '${tmpRoot}' '${tmpSrc}'`).catch(() => {});
   }
 });
 
 test('POST /api/sizes-all and GET /api/size persist folder sizes in SQLite', async () => {
-  const rootRes = await fetch(`${BASE}/api/sizes-all`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: '/sdcard' }),
-  });
+  const rootRes = await postJson('/api/sizes-all', { path: '/sdcard' });
   assert.equal(rootRes.status, 200);
   const rootData = await rootRes.json();
   assert.ok(rootData.count > 0);
 
-  const allRes = await fetch(`${BASE}/api/sizes-all`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: '/sdcard/DCIM' }),
-  });
+  const allRes = await postJson('/api/sizes-all', { path: '/sdcard/DCIM' });
   assert.equal(allRes.status, 200);
   const allData = await allRes.json();
   assert.ok(allData.count > 0);
@@ -177,19 +373,24 @@ test('POST /api/sizes-all and GET /api/size persist folder sizes in SQLite', asy
   assert.ok(dirs.length > 0);
   assert.ok(dirs.some((d) => typeof d.sizeHuman === 'string' && Number.isFinite(d.sizeBytes)));
 
-  const one = await fetch(`${BASE}/api/size?path=${encodeURIComponent(dirs[0].path)}`).then((r) => r.json());
+  const one = await fetch(`${BASE}/api/size?path=${encodeURIComponent(dirs[0].path)}`).then((r) =>
+    r.json()
+  );
   assert.equal(one.cached, true);
   assert.ok(one.size);
 });
 
-test('GET /api/thumb serves WebP thumbnail and hits SQLite cache on repeat request', async () => {
-  const sample = await adbShell("find /sdcard/DCIM/Camera -maxdepth 1 -type f -iname '*.jpg' 2>/dev/null | head -n 1");
+test('GET /api/thumb serves WebP thumbnail with sandboxed headers and hits SQLite cache on repeat request', async () => {
+  const sample = await adbShell(
+    "find /sdcard/DCIM/Camera -maxdepth 1 -type f -iname '*.jpg' 2>/dev/null | head -n 1"
+  );
   assert.ok(sample, 'Expected at least one JPEG in /sdcard/DCIM/Camera');
   const q = new URLSearchParams({ path: sample, size: '999', mtime: 'testsuite' });
 
   const r1 = await fetch(`${BASE}/api/thumb?${q}`);
   assert.equal(r1.status, 200);
   assert.equal(r1.headers.get('content-type'), 'image/webp');
+  assert.equal(r1.headers.get('x-content-type-options'), 'nosniff');
   const b1 = await r1.arrayBuffer();
   assert.ok(b1.byteLength > 200);
 
@@ -199,7 +400,9 @@ test('GET /api/thumb serves WebP thumbnail and hits SQLite cache on repeat reque
 });
 
 test('GET /api/folder-counts returns item counts including empty folders and names with spaces', async () => {
-  const first = await fetch(`${BASE}/api/folder-counts?path=/sdcard&nocache=1`).then((r) => r.json());
+  const first = await fetch(`${BASE}/api/folder-counts?path=/sdcard&nocache=1`).then((r) =>
+    r.json()
+  );
   assert.equal(first.cached, false);
   assert.equal(typeof first.counts, 'object');
   assert.equal(typeof first.counts['/sdcard/DCIM'], 'number');
@@ -210,30 +413,26 @@ test('GET /api/folder-counts returns item counts including empty folders and nam
   assert.equal(second.cached, true);
 });
 
-test('POST /api/delete blocks protected paths and deletes a temporary folder', async () => {
-  for (const protectedPath of ['/', '/sdcard']) {
-    const res = await fetch(`${BASE}/api/delete`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paths: [protectedPath] }),
-    });
-    assert.equal(res.status, 400, `Expected 400 for protected path ${protectedPath}`);
+test('POST /api/delete blocks protected paths, .. traversal, symlink aliases, and deletes a temporary folder', async () => {
+  for (const protectedPath of [
+    '/',
+    '/sdcard',
+    '/sdcard/DCIM/..',
+    '/storage/self/primary',
+    '/storage/emulated/0',
+    '/system/app',
+    '/sdcard/bad\u0000path',
+  ]) {
+    const res = await postJson('/api/delete', { paths: [protectedPath] });
+    assert.equal(res.status, 400, `Expected 400 for protected/invalid path ${JSON.stringify(protectedPath)}`);
   }
 
   const tmpName = '_adb_delete_test_tmp';
   const tmpPath = `/sdcard/${tmpName}`;
-  const mk = await fetch(`${BASE}/api/mkdir`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ parentPath: '/sdcard', name: tmpName }),
-  });
+  const mk = await postJson('/api/mkdir', { parentPath: '/sdcard', name: tmpName });
   assert.equal(mk.status, 200);
 
-  const del = await fetch(`${BASE}/api/delete`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paths: [tmpPath] }),
-  });
+  const del = await postJson('/api/delete', { paths: [tmpPath] });
   assert.equal(del.status, 200);
   const delJson = await del.json();
   assert.equal(delJson.deleted, 1);

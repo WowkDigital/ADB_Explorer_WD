@@ -5,6 +5,13 @@ import subprocess
 import sys
 from PIL import Image, ImageOps
 
+# Guard against decompression bombs and oversized raw pulls
+Image.MAX_IMAGE_PIXELS = 80_000_000
+MAX_FULL_IMAGE_BYTES = 64 * 1024 * 1024
+ALLOWED_CACHE_DIR = os.path.realpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".thumb-cache")
+)
+
 
 def apply_orientation(img: Image.Image, orientation: int) -> Image.Image:
     if orientation == 2:
@@ -35,7 +42,16 @@ def extract_exif_orientation(raw_bytes: bytes) -> int:
     return 1
 
 
+def assert_safe_output_path(out_path: str) -> str:
+    resolved = os.path.realpath(out_path)
+    if os.path.commonpath([resolved, ALLOWED_CACHE_DIR]) != ALLOWED_CACHE_DIR:
+        raise ValueError("Output thumbnail path must reside inside .thumb-cache")
+    return resolved
+
+
 def save_webp_atomic(img: Image.Image, out_path: str, max_size: int) -> None:
+    safe_out = assert_safe_output_path(out_path)
+
     if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
         rgba = img.convert("RGBA")
         bg = Image.new("RGB", rgba.size, (15, 17, 23))
@@ -46,13 +62,13 @@ def save_webp_atomic(img: Image.Image, out_path: str, max_size: int) -> None:
 
     img.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
 
-    out_dir = os.path.dirname(out_path)
+    out_dir = os.path.dirname(safe_out)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    tmp_path = f"{out_path}.{os.getpid()}.tmp"
+    tmp_path = f"{safe_out}.{os.getpid()}.tmp"
     try:
         img.save(tmp_path, format="WEBP", quality=78, method=4)
-        os.replace(tmp_path, out_path)
+        os.replace(tmp_path, safe_out)
     except Exception:
         if os.path.exists(tmp_path):
             try:
@@ -104,9 +120,12 @@ def try_exif_fast_path(adb_path: str, remote_path: str, out_path: str, max_size:
 
 
 def process_full(adb_path: str, remote_path: str, out_path: str, max_size: int) -> None:
-    data = run_adb_bytes(adb_path, ["exec-out", "cat", remote_path], timeout=45)
+    limit = MAX_FULL_IMAGE_BYTES + 1
+    data = run_adb_bytes(adb_path, ["exec-out", "head", "-c", str(limit), remote_path], timeout=45)
     if not data:
         raise RuntimeError("Empty image data")
+    if len(data) > MAX_FULL_IMAGE_BYTES:
+        raise RuntimeError("Image exceeds maximum thumbnail source size (64 MB)")
 
     with Image.open(io.BytesIO(data)) as img:
         if img.format == "JPEG":
@@ -120,11 +139,15 @@ def process_full(adb_path: str, remote_path: str, out_path: str, max_size: int) 
 
 def handle_request(adb_path: str, req: dict) -> dict:
     req_id = req.get("id")
-    remote_path = req.get("remotePath", "")
-    out_path = req.get("outPath", "")
-    max_size = int(req.get("maxSize", 360))
+    remote_path = str(req.get("remotePath", ""))
+    out_path = str(req.get("outPath", ""))
+    max_size = max(32, min(1024, int(req.get("maxSize", 360))))
 
     try:
+        if not remote_path.startswith("/") or any(ord(c) < 32 for c in remote_path):
+            raise ValueError("Invalid remote image path")
+        assert_safe_output_path(out_path)
+
         ext = os.path.splitext(remote_path)[1].lower()
         if ext in (".jpg", ".jpeg"):
             if try_exif_fast_path(adb_path, remote_path, out_path, max_size):
