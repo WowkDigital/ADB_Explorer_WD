@@ -136,6 +136,7 @@ export async function uploadFileEntries(items, destDir) {
     const initData = await apiPost('/api/upload/init', {
       destDir,
       total: valid.length,
+      totalBytes,
     });
     jobId = initData.jobId;
     pollJobs();
@@ -145,6 +146,7 @@ export async function uploadFileEntries(items, destDir) {
         destDir,
         relPath: item.relPath,
         jobId,
+        fileBytes: String(item.file.size || 0),
       });
       const res = await fetch(`/api/upload?${q}`, {
         method: 'POST',

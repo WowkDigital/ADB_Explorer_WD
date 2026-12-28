@@ -17,6 +17,17 @@
       <button id="tabLargeFilesBtn" role="tab" aria-selected="false"></button>
       <button id="tabLogsBtn" role="tab" aria-selected="false"></button>
     </div>
+    <button id="headerTransfer" class="header-transfer" type="button" style="display:none;" title="Click to toggle transfer queue">
+      <span id="htIcon" class="ht-icon"></span>
+      <span id="htLabel" class="ht-label"></span>
+      <span class="ht-sep">&middot;</span>
+      <span id="htSpeed" class="ht-meta"></span>
+      <span class="ht-sep">&middot;</span>
+      <span id="htElapsed" class="ht-meta"></span>
+      <span class="ht-sep">&middot;</span>
+      <span id="htEta" class="ht-meta"></span>
+      <span class="ht-bar"><span id="htBarFill" style="width:0%"></span></span>
+    </button>
     <div id="storageBox" class="storage-box" style="display:none;">
       <svg id="storagePie" class="storage-pie" viewBox="0 0 36 36" aria-hidden="true">
         <circle class="pie-track" cx="18" cy="18" r="15.9155"></circle>

@@ -6,7 +6,12 @@ import {
   initSidebarAndConfirmControls,
   setMobileSidebarOpen,
 } from './ui.js';
-import { openFolder, pollJobs, registerOpenRemoteFolderHandler } from './jobs-drawer.js';
+import {
+  initJobsDrawerEvents,
+  openFolder,
+  pollJobs,
+  registerOpenRemoteFolderHandler,
+} from './jobs-drawer.js';
 import {
   closeUploadMenu,
   initUploadEvents,
@@ -135,6 +140,7 @@ initSetupWizardEvents();
 initFilesViewEvents();
 initLargeFilesEvents();
 initLogsEvents();
+initJobsDrawerEvents();
 renderRecentFolders();
 
 registerTabSwitchCallback(switchMainTab);

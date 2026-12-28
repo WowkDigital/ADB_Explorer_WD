@@ -60,6 +60,7 @@ import {
   findJob,
   jobs,
   runAdbPushFile,
+  serializeJob,
 } from './jobs.mjs';
 import { addLog, clearLogs, getLogs } from './logger.mjs';
 
@@ -822,7 +823,8 @@ export async function handleApiRoute(req, res, url) {
     const destDir = normalizeRemotePath(body.destDir || '/sdcard');
     assertAllowedRemoteContainer(destDir, 'upload into');
     const total = Math.max(1, Math.min(50_000, Number(body.total) || 1));
-    const job = createUploadJob(destDir, total);
+    const totalBytes = Math.max(0, Number(body.totalBytes) || 0);
+    const job = createUploadJob(destDir, total, totalBytes);
     sendJson(res, 200, { jobId: job.id });
     return true;
   }
@@ -842,6 +844,7 @@ export async function handleApiRoute(req, res, url) {
     const rawDestDir = url.searchParams.get('destDir') || '/sdcard';
     const rawRelPath = url.searchParams.get('relPath') || '';
     const jobIdParam = url.searchParams.get('jobId') || '';
+    const hintedFileBytes = Math.max(0, Number(url.searchParams.get('fileBytes') || 0) || 0);
 
     const { destDir, remoteFilePath } = resolveRemoteUploadTarget(rawDestDir, rawRelPath);
     const remoteParentDir = path.posix.dirname(remoteFilePath);
@@ -849,13 +852,15 @@ export async function handleApiRoute(req, res, url) {
     let job = findJob(jobIdParam);
     const autoCreatedJob = !job;
     if (!job) {
-      job = createUploadJob(destDir, 1);
+      job = createUploadJob(destDir, 1, hintedFileBytes);
     }
 
     const stagingPath = path.join(UPLOAD_STAGING_DIR, `${crypto.randomUUID()}.part`);
 
     try {
       job.current = remoteFilePath;
+      job.currentFileBytes = hintedFileBytes;
+      job.currentFileTransferred = 0;
       job.lastLine = 'Receiving upload stream...';
 
       const bytesWritten = await streamRequestToStagingFile(
@@ -863,9 +868,13 @@ export async function handleApiRoute(req, res, url) {
         stagingPath,
         MAX_UPLOAD_FILE_BYTES,
         (bytes) => {
+          job.currentFileTransferred = Math.round(bytes * 0.2);
           job.lastLine = `Receiving (${formatBytes(bytes)})...`;
         }
       );
+
+      job.currentFileBytes = Math.max(job.currentFileBytes, bytesWritten);
+      job.currentFileTransferred = Math.round(bytesWritten * 0.2);
 
       try {
         await execAdb(
@@ -886,11 +895,24 @@ export async function handleApiRoute(req, res, url) {
       }
 
       job.lastLine = `Pushing over ADB (${formatBytes(bytesWritten)})...`;
-      await runAdbPushFile(stagingPath, remoteFilePath, (line) => {
-        job.lastLine = line;
-      });
+      await runAdbPushFile(
+        stagingPath,
+        remoteFilePath,
+        (line) => {
+          job.lastLine = line;
+        },
+        (pct) => {
+          job.currentFileTransferred = Math.round(bytesWritten * (0.2 + 0.8 * (pct / 100)));
+        }
+      );
 
       job.paths.push(remoteFilePath);
+      job.completedBytes += bytesWritten;
+      job.currentFileTransferred = 0;
+      job.currentFileBytes = 0;
+      if (job.completedBytes > job.totalBytes) {
+        job.totalBytes = job.completedBytes;
+      }
       job.completed += 1;
       if (autoCreatedJob || job.completed >= job.total) {
         finalizeUploadJob(job, null);
@@ -908,6 +930,8 @@ export async function handleApiRoute(req, res, url) {
         bytes: bytesWritten,
       });
     } catch (err) {
+      job.currentFileTransferred = 0;
+      job.currentFileBytes = 0;
       if (autoCreatedJob) {
         finalizeUploadJob(job, err.message || 'Upload failed');
       }
@@ -936,14 +960,15 @@ export async function handleApiRoute(req, res, url) {
     fs.mkdirSync(destDir, { recursive: true });
 
     const normPaths = paths.map((p) => normalizeRemotePath(p));
-    const job = createPullJob(normPaths, destDir);
+    const hintedTotalBytes = Math.max(0, Number(body.totalBytes) || 0);
+    const job = createPullJob(normPaths, destDir, hintedTotalBytes);
 
     sendJson(res, 200, { jobId: job.id });
     return true;
   }
 
   if (req.method === 'GET' && pathname === '/api/jobs') {
-    sendJson(res, 200, { jobs });
+    sendJson(res, 200, { jobs: jobs.map(serializeJob) });
     return true;
   }
 

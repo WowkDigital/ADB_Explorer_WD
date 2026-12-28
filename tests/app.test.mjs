@@ -126,6 +126,12 @@ test('GET / and modular frontend assets serve English UI, Lucide icons, security
   assert.equal(html.includes('id="tabLargeFilesBtn"'), true);
   assert.equal(html.includes('id="tabLogsBtn"'), true);
   assert.equal(html.includes('id="logsView"'), true);
+  assert.equal(html.includes('id="headerTransfer"'), true);
+  assert.equal(html.includes('id="htLabel"'), true);
+  assert.equal(html.includes('id="htSpeed"'), true);
+  assert.equal(html.includes('id="htElapsed"'), true);
+  assert.equal(html.includes('id="htEta"'), true);
+  assert.equal(html.includes('id="htBarFill"'), true);
   assert.equal(html.includes('id="largeFilesView"'), true);
   assert.equal(html.includes('id="largeFilesModal"'), false);
   assert.equal(html.includes('id="storagePie"'), true);
@@ -647,6 +653,77 @@ test('GET /api/logs and POST /api/logs/clear expose ring-buffer logs and enforce
   const after = await fetch(`${BASE}/api/logs`).then((r) => r.json());
   assert.equal(after.logs.length, 1);
   assert.equal(after.logs[0].message, 'Logs cleared');
+});
+
+test('GET /api/jobs exposes byte-level telemetry (progress, speed, elapsed, ETA) for upload and pull jobs', async () => {
+  const token = await getCsrfToken();
+  const remoteDir = '/sdcard/_adb_telemetry_test';
+  const remoteFile = `${remoteDir}/sample.bin`;
+  const localDir = path.join(ROOT_DIR, 'downloads', '_adb_telemetry_pull');
+  const payload = Buffer.alloc(64 * 1024, 0x42); // 64 KB
+
+  try {
+    // Upload job
+    const initRes = await postJson('/api/upload/init', {
+      destDir: remoteDir,
+      total: 1,
+      totalBytes: payload.length,
+    });
+    assert.equal(initRes.status, 200);
+    const { jobId: uploadJobId } = await initRes.json();
+
+    const upRes = await fetch(
+      `${BASE}/api/upload?destDir=${encodeURIComponent(remoteDir)}&relPath=sample.bin&jobId=${encodeURIComponent(uploadJobId)}&fileBytes=${payload.length}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-CSRF-Token': token,
+        },
+        body: payload,
+      }
+    );
+    assert.equal(upRes.status, 200);
+
+    const jobsAfterUp = await fetch(`${BASE}/api/jobs`).then((r) => r.json());
+    const upJob = jobsAfterUp.jobs.find((j) => j.id === uploadJobId);
+    assert.ok(upJob, 'Expected upload job in /api/jobs');
+    assert.equal(upJob.status, 'done');
+    assert.equal(upJob.pct, 100);
+    assert.equal(upJob.transferredBytes, payload.length);
+    assert.equal(upJob.totalBytes, payload.length);
+    assert.equal(typeof upJob.elapsedMs, 'number');
+    assert.equal(typeof upJob.avgSpeedBps, 'number');
+    assert.equal(upJob.etaSeconds, 0);
+
+    // Pull job
+    const pullRes = await postJson('/api/pull', {
+      paths: [remoteFile],
+      destDir: localDir,
+      totalBytes: payload.length,
+    });
+    assert.equal(pullRes.status, 200);
+    const { jobId: pullJobId } = await pullRes.json();
+
+    let pullJob = null;
+    for (let i = 0; i < 30; i += 1) {
+      const jobsData = await fetch(`${BASE}/api/jobs`).then((r) => r.json());
+      pullJob = jobsData.jobs.find((j) => j.id === pullJobId);
+      if (pullJob && pullJob.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+
+    assert.ok(pullJob, 'Expected pull job in /api/jobs');
+    assert.equal(pullJob.status, 'done');
+    assert.equal(pullJob.pct, 100);
+    assert.equal(pullJob.transferredBytes, payload.length);
+    assert.equal(typeof pullJob.elapsedMs, 'number');
+    assert.equal(typeof pullJob.avgSpeedBps, 'number');
+    assert.equal(pullJob.etaSeconds, 0);
+  } finally {
+    await adbShell(`rm -rf -- '${remoteDir}'`).catch(() => {});
+    fs.rmSync(localDir, { recursive: true, force: true });
+  }
 });
 
 test('GET /api/large-files returns files sorted descending by size', async () => {

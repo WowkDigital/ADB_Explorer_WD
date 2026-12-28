@@ -271,6 +271,86 @@ header {
 .conn-btn.conn-warn .dot { background: var(--warn); }
 .conn-btn.conn-err .dot { background: var(--danger); }
 
+/* Header live transfer status pill */
+.header-transfer {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 6px;
+  font-size: 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(79, 140, 255, 0.45);
+  background: rgba(79, 140, 255, 0.1);
+  color: var(--text);
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.header-transfer:hover {
+  background: rgba(79, 140, 255, 0.18);
+  border-color: rgba(79, 140, 255, 0.65);
+}
+
+.header-transfer.done {
+  border-color: rgba(46, 204, 113, 0.5);
+  background: rgba(46, 204, 113, 0.1);
+}
+
+.header-transfer.error {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.ht-icon {
+  display: inline-flex;
+  color: var(--accent);
+}
+
+.header-transfer.done .ht-icon { color: var(--success); }
+.header-transfer.error .ht-icon { color: var(--danger); }
+
+.ht-label {
+  font-weight: 600;
+}
+
+.ht-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ht-sep {
+  color: #4d566f;
+  user-select: none;
+}
+
+.ht-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ht-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.header-transfer.done .ht-bar > span { background: var(--success); }
+.header-transfer.error .ht-bar > span { background: var(--danger); }
+
+.job-telemetry {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
 /* Layout */
 .workspace {
   display: flex;

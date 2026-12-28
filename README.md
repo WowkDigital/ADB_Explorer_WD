@@ -36,7 +36,7 @@ When you open `http://127.0.0.1:4321`, if no Android device is connected yet, th
 - **Sizes menu** — calculate current folder size, all subfolder sizes in one ADB call, or enable `Auto sizes` mode while browsing (persisted in SQLite via `node:sqlite`)
 - **File operations** — upload files or entire folders from PC (`adb push`, via `Upload` menu or OS drag-and-drop), create folders, move via folder picker or drag-and-drop, pull files/folders (`adb pull -a`), and delete with confirmation dialogs
 - **Responsive UI** — collapsible icon-only desktop sidebar, off-canvas mobile drawer, Lucide inline SVG icons (zero emojis), custom dark checkboxes and scrollbars
-- **Transfer queue** — unified background `adb push` / `adb pull` job drawer with progress and quick "Open folder" action
+- **Transfer queue** — unified background `adb push` / `adb pull` job drawer plus a live top-header progress pill (items `X/Y`, `%`, average speed, elapsed time, and ETA) with quick "Open folder" action
 - **Hardened local security** — bound to `127.0.0.1`, per-session CSRF token + JSON-only POST enforcement, `Host` / `Origin` / `Sec-Fetch-Site` validation against DNS rebinding and drive-by browser requests, sandboxed CSP on remote file previews (SVG/XML XSS protection), remote/local path traversal guards, strict IPv4:port / pairing code validation, and `sharp` pixel/byte caps
 
 ## Project Structure

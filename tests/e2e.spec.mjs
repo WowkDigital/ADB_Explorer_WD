@@ -186,6 +186,8 @@ test.describe('ADB Explorer E2E', () => {
 
     const uploadedRow = page.locator('#fileTbody tr', { hasText: fileName });
     await expect(uploadedRow).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('#headerTransfer')).toBeVisible();
+    await expect(page.locator('#htLabel')).toContainText('1/1 (100%)');
     await expect(page.locator('#drawer')).not.toHaveClass(/hidden/);
     await expect(page.locator('#jobsList .job-card').first()).toContainText('Upload');
     await expect(page.locator('#jobsList .job-card').first()).toContainText('Done');
@@ -285,5 +287,54 @@ test.describe('ADB Explorer E2E', () => {
     await expect(page.locator('#confirmModal')).toHaveClass(/open/);
     await page.locator('#confirmOkBtn').click();
     await expect(cleanupRow).toHaveCount(0, { timeout: 10_000 });
+  });
+
+  test('header transfer pill displays live progress, speed, elapsed time, and ETA and toggles drawer', async ({ page }) => {
+    const now = Date.now();
+    await page.route('**/api/jobs', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          jobs: [
+            {
+              id: 'mock-1',
+              kind: 'pull',
+              status: 'running',
+              destDir: 'C:\\temp\\downloads',
+              paths: ['/sdcard/DCIM/Camera/video.mp4'],
+              total: 10,
+              completed: 3,
+              current: '/sdcard/DCIM/Camera/video.mp4',
+              lastLine: '[42%] /sdcard/DCIM/Camera/video.mp4',
+              startedAt: new Date(now - 38_000).toISOString(),
+              startedAtMs: now - 38_000,
+              finishedAt: null,
+              finishedAtMs: null,
+              elapsedMs: 38_000,
+              transferredBytes: 1_300_000_000,
+              totalBytes: 3_100_000_000,
+              avgSpeedBps: Math.round(34.2 * 1024 * 1024),
+              pct: 42,
+              etaSeconds: 52,
+            },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('/');
+    await expect(page.locator('#headerTransfer')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#htLabel')).toHaveText('Pull 3/10 (42%)');
+    await expect(page.locator('#htSpeed')).toHaveText('34 MB/s');
+    await expect(page.locator('#htElapsed')).toHaveText('00:38');
+    await expect(page.locator('#htEta')).toHaveText('ETA 00:52');
+
+    // Clicking the header transfer pill toggles the transfer queue drawer
+    await expect(page.locator('#drawer')).not.toHaveClass(/hidden/);
+    await page.locator('#headerTransfer').click();
+    await expect(page.locator('#drawer')).toHaveClass(/hidden/);
+    await page.locator('#headerTransfer').click();
+    await expect(page.locator('#drawer')).not.toHaveClass(/hidden/);
   });
 });
